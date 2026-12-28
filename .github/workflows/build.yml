@@ -1,45 +1,93 @@
 # Builds the apps on each system. A tag such as v0.1.0 (or a manual run) publishes a release.
+# Windows and Linux decide the release: when both build, the release is published even if the
+# macOS build fails or is cancelled (GitHub sometimes has no macOS runner for a long time).
+# The macOS disk image is added to the same release afterwards when its build succeeds.
 name: Build and release
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - { os: windows-latest, args: --win }
-          - { os: macos-latest, args: --mac --x64 --arm64 }
-          - { os: ubuntu-latest, args: --linux }
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
-      - run: npx electron-builder ${{ matrix.args }} --publish never
+      - run: npx electron-builder --win --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: music-room-${{ matrix.os }}
+          name: music-room-windows
+          if-no-files-found: error
+          path: dist/*.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx electron-builder --linux --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-room-linux
           if-no-files-found: error
           path: |
-            dist/*.exe
-            dist/*.dmg
             dist/*.AppImage
             dist/*.deb
+
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true # optional: never blocks the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx electron-builder --mac --x64 --arm64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-room-macos
+          if-no-files-found: error
+          path: dist/*.dmg
+
   release:
-    needs: build
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: assets, merge-multiple: true }
+        with: { name: music-room-windows, path: assets }
+      - uses: actions/download-artifact@v4
+        with: { name: music-room-linux, path: assets }
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then tag="$GITHUB_REF_NAME"; else tag="v$(node -p "require('./package.json').version")"; fi
-          gh release create "$tag" assets/* --target "$GITHUB_SHA" --title "Music Room $tag" --generate-notes
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" assets/* --clobber
+          else
+            gh release create "$tag" assets/* --target "$GITHUB_SHA" --title "Music Room $tag" --generate-notes
+          fi
+
+  macos-asset:
+    needs: [macos, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: music-room-macos, path: assets }
+      - name: Add the macOS disk image to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then tag="$GITHUB_REF_NAME"; else tag="v$(node -p "require('./package.json').version")"; fi
+          gh release upload "$tag" assets/* --clobber
