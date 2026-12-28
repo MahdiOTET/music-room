@@ -1,9 +1,13 @@
 const api = window.room;
 const $ = (id) => document.getElementById(id);
-const LISTENER_BUFFER_MS = 120; // every listener buffers the same amount, so they stay together
+const LISTENER_BUFFER_MS = 50; // small jitter buffer; every listener buffers the same, so they stay together
+const OPUS_BITRATE = 128000;
+const AUDIO_HEADER_BYTES = 12; // sequence number (u32) + capture time in ms (f64)
+const BARS_FPS = 30;
 
 let role = null; // 'host' | 'guest'
-let ctx, bus, analyser, outStream, speakerDelay, speakerGain;
+let ctx, bus, analyser, speakerDelay, speakerGain;
+let listenerState = null; // last room state a listener received
 
 // ---------- small helpers ----------
 let toastTimer;
@@ -20,12 +24,12 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Opus defaults to mono voice quality; ask for stereo music quality.
-function musicSdp(sdp) {
-  const pt = sdp.match(/a=rtpmap:(\d+) opus\/48000/i)?.[1];
-  if (!pt) return sdp;
-  return sdp.replace(new RegExp(`(a=fmtp:${pt} [^\r\n]*)`), '$1;stereo=1;sprop-stereo=1;maxaveragebitrate=192000');
-}
+const toBase64 = (bytes) => {
+  let text = '';
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+};
+const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
 // ---------- shared screen ----------
 function showStage(as, name, subtitle) {
@@ -40,6 +44,7 @@ function showStage(as, name, subtitle) {
   $('host-settings').hidden = !host;
   $('seek').disabled = !host;
   $('leave').textContent = host ? 'Close room' : 'Leave';
+  syncBars();
 }
 
 // One button per address: click to copy it and send it to friends.
@@ -83,17 +88,38 @@ function showTime(position, duration) {
   $('seek').value = duration ? Math.round((position / duration) * 1000) : 0;
 }
 
-// Visualizer bars driven by the real audio.
-function drawBars() {
-  requestAnimationFrame(drawBars);
+// Visualizer bars driven by the real audio. They are only drawn while music is playing
+// in a visible window, at most 30 frames per second.
+let barsRaf = 0, barsRunning = false, barsLast = 0, barsDrawn = false, barData = null, windowMinimized = false;
+
+function barsShouldRun() {
+  if (!role || windowMinimized || document.hidden) return false;
+  return role === 'host' ? hostPlaying() : !!listenerState?.playing;
+}
+
+function clearBars() {
+  const canvas = $('bars');
+  if (!barsDrawn || !canvas.width || !canvas.height) return;
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  barsDrawn = false;
+}
+
+function drawBars(now) {
+  barsRaf = 0;
+  if (!barsShouldRun()) { barsRunning = false; clearBars(); return; }
+  barsRaf = requestAnimationFrame(drawBars);
+  if (now - barsLast < 1000 / BARS_FPS - 1) return; // skip alternate frames on a 60 Hz display
+  barsLast = now;
   const canvas = $('bars');
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (!w) return;
+  if (!w || !h) return;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const g = canvas.getContext('2d');
   g.clearRect(0, 0, w, h);
-  const data = new Uint8Array(analyser ? analyser.frequencyBinCount : 0);
-  analyser?.getByteFrequencyData(data);
+  if (!barData || barData.length !== (analyser ? analyser.frequencyBinCount : 0)) {
+    barData = new Uint8Array(analyser ? analyser.frequencyBinCount : 0);
+  }
+  analyser?.getByteFrequencyData(barData);
   const count = 32, step = w / count;
   const colors = g.createLinearGradient(0, 0, w, 0);
   colors.addColorStop(0, '#ff9d5c'); colors.addColorStop(0.5, '#ec5ca0'); colors.addColorStop(1, '#a580f2');
@@ -103,18 +129,35 @@ function drawBars() {
   g.beginPath();
   for (let i = 0; i < count; i++) {
     // logarithmic spread so bass does not take over
-    const bin = Math.floor(2 ** ((i / count) * Math.log2(data.length || 2)));
-    const level = (data[bin] || 0) / 255;
+    const bin = Math.floor(2 ** ((i / count) * Math.log2(barData.length || 2)));
+    const level = (barData[bin] || 0) / 255;
     const bar = Math.max(2, level * level * (h - 16));
     const x = step * (i + 0.5);
     g.moveTo(x, (h - bar) / 2);
     g.lineTo(x, (h + bar) / 2);
   }
   g.stroke();
+  barsDrawn = true;
 }
 
+function syncBars() {
+  if (barsShouldRun()) {
+    if (!barsRunning) {
+      barsRunning = true;
+      barsLast = 0;
+      if (!barsRaf) barsRaf = requestAnimationFrame(drawBars);
+    }
+  } else {
+    barsRunning = false;
+    if (barsRaf) { cancelAnimationFrame(barsRaf); barsRaf = 0; }
+    clearBars();
+  }
+}
+
+document.addEventListener('visibilitychange', syncBars);
+
 function setupAudio() {
-  ctx ||= new AudioContext({ sampleRate: 48000 });
+  ctx ||= new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   analyser = ctx.createAnalyser();
   analyser.fftSize = 2048;
   ctx.resume();
@@ -124,7 +167,6 @@ function setupAudio() {
 // Host
 // =====================================================================
 const player = new Audio();
-const peers = new Map(); // id -> { pc, name, candidates }
 let queue = [], pending = [], current = -1, source = 'playlist', mode = 'host';
 let capture = null; // { stop() }
 
@@ -134,12 +176,14 @@ async function createRoom() {
     const info = await api.hostStart({ name: $('room-name').value, hostName: $('my-name').value });
     setupAudio();
     bus = ctx.createGain();
-    const dest = ctx.createMediaStreamDestination();
-    outStream = dest.stream;
-    bus.connect(dest);
     bus.connect(analyser);
 
-    // Playlist audio goes to listeners, and (delayed, to stay in step) to these speakers.
+    // The encoder reads the room's mix from this tap; it encodes once for every listener.
+    const tap = ctx.createMediaStreamDestination();
+    bus.connect(tap);
+    startPcmPump(tap.stream.getAudioTracks()[0]);
+
+    // Playlist audio also goes (delayed, to stay in step with listeners) to these speakers.
     speakerDelay = ctx.createDelay(1);
     speakerGain = ctx.createGain();
     const media = ctx.createMediaElementSource(player);
@@ -168,18 +212,98 @@ function applyDelay() {
   if (speakerDelay) speakerDelay.delayTime.value = ms / 1000;
 }
 
+function hostPlaying() {
+  return source === 'pc' ? !!capture : !player.paused && !player.ended && !!player.src;
+}
+
+// ---- one Opus encoder for everyone ----
+// The mix (playlist or PC sound) arrives as 20 ms stereo frames; one WebCodecs encoder turns it
+// into Opus at 128 kbps. The room server sends those packets to every listener over WebSocket.
+let encoder = null, encoderSeq = 0, encoderDescription = null;
+let listeners = 0; // people in the room besides the host
+
+async function startPcmPump(track) {
+  const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+  for (;;) {
+    let result;
+    try { result = await reader.read(); } catch { return; }
+    if (result.done) return;
+    const audio = result.value;
+    if (encoder && encoder.state === 'configured') encoder.encode(audio);
+    audio.close();
+  }
+}
+
+function opusHead() {
+  // Fallback OpusHead for stereo 48 kHz (pre-skip 312 samples) if the encoder gives no description.
+  const head = new Uint8Array(19);
+  head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 0);
+  head[9] = 2;
+  head[10] = 0x38; head[11] = 0x01;
+  head[12] = 0x80; head[13] = 0xbb;
+  return head;
+}
+
+function audioConfig() {
+  return { type: 'audio-config', description: toBase64(encoderDescription || opusHead()), sampleRate: 48000, channels: 2 };
+}
+
+function startEncoder() {
+  if (encoder || !bus) return;
+  encoderSeq = 0;
+  encoderDescription = null;
+  encoder = new AudioEncoder({
+    output: (chunk, meta) => {
+      const desc = meta?.decoderConfig?.description;
+      if (desc) {
+        const bytes = desc instanceof ArrayBuffer ? new Uint8Array(desc) : new Uint8Array(desc.buffer, desc.byteOffset, desc.byteLength);
+        const changed = !encoderDescription || bytes.length !== encoderDescription.length || bytes.some((b, i) => b !== encoderDescription[i]);
+        if (changed) {
+          encoderDescription = bytes.slice();
+          api.broadcast(audioConfig()); // listeners can only decode after they know the Opus header
+        }
+      }
+      if (!encoderDescription) return;
+      const payload = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(payload);
+      const packet = new Uint8Array(AUDIO_HEADER_BYTES + payload.length);
+      const view = new DataView(packet.buffer);
+      view.setUint32(0, encoderSeq++, true);
+      view.setFloat64(4, chunk.timestamp / 1000, true);
+      packet.set(payload, AUDIO_HEADER_BYTES);
+      api.sendAudio(packet);
+    },
+    error: (err) => console.warn('audio encoder', err),
+  });
+  encoder.configure({
+    codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: OPUS_BITRATE,
+    opus: { frameDuration: 20000, complexity: 5 },
+  });
+}
+
+function stopEncoder() {
+  if (!encoder) return;
+  try { encoder.close(); } catch { /* already closed */ }
+  encoder = null;
+}
+
+function syncEncoder() {
+  // Encoding only makes sense while someone is listening.
+  if (role === 'host' && listeners > 0 && hostPlaying()) startEncoder(); else stopEncoder();
+  syncBars();
+}
+
 const currentTrack = () => queue[current] || null;
 
 function hostState() {
   const t = currentTrack();
   return {
     type: 'state', source, mode,
-    playing: source === 'pc' ? !!capture : !player.paused,
+    playing: hostPlaying(),
     track: t && { id: t.id, title: t.title, artist: t.artist },
     position: player.currentTime || 0,
     duration: player.duration || t?.duration || 0,
     queue: queue.map((q, i) => ({ title: q.title, current: i === current })),
-    listeners: peers.size,
   };
 }
 
@@ -207,6 +331,7 @@ function renderHost() {
     el('button', { textContent: 'Add', onclick: () => { pending = pending.filter((x) => x !== p); addTracks([p]); } }),
     el('button', { textContent: '✕', ariaLabel: `Decline ${p.title}`, onclick: () => { pending = pending.filter((x) => x !== p); renderHost(); } }),
   )));
+  syncBars();
   publish();
 }
 
@@ -324,6 +449,7 @@ async function usePcSound() {
     toast(`Could not share PC sound. ${err.message}`);
   }
   startingCapture = false;
+  syncEncoder();
   renderHost();
 }
 
@@ -331,40 +457,17 @@ async function usePlaylist() {
   capture?.stop();
   capture = null;
   source = 'playlist';
+  syncEncoder();
   renderHost();
 }
 
-// ---- listeners ----
-async function addPeer({ id, name }) {
-  const pc = new RTCPeerConnection();
-  const peer = { pc, name, candidates: [] };
-  peers.set(id, peer);
-  outStream.getTracks().forEach((t) => pc.addTrack(t, outStream));
-  pc.onicecandidate = (e) => e.candidate && api.send(id, { type: 'signal', data: { candidate: e.candidate.toJSON() } });
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription({ type: 'offer', sdp: musicSdp(offer.sdp) });
-  api.send(id, { type: 'signal', data: { sdp: pc.localDescription.toJSON() } });
-  api.send(id, { type: 'art', art: currentTrack()?.art || null });
+// ---- peers ----
+api.onPeerJoin(({ id }) => {
+  // A listener that joins mid-song needs the Opus header before it can decode packets.
+  if (encoder) api.send(id, audioConfig());
   renderHost();
-}
-
-async function peerSignal({ id, data }) {
-  const peer = peers.get(id);
-  if (!peer || !data) return;
-  try {
-    if (data.sdp) {
-      await peer.pc.setRemoteDescription(data.sdp);
-      for (const c of peer.candidates.splice(0)) await peer.pc.addIceCandidate(c);
-    } else if (data.candidate) {
-      if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(data.candidate);
-      else peer.candidates.push(data.candidate);
-    }
-  } catch (err) { console.warn('signal', err); }
-}
-
-api.onPeerJoin(addPeer);
-api.onPeerLeave(({ id }) => { peers.get(id)?.pc.close(); peers.delete(id); renderHost(); });
-api.onPeerSignal(peerSignal);
+});
+api.onPeerLeave(() => renderHost());
 api.onPeerUpload((track) => {
   if (mode === 'all') addTracks([track]);
   else if (mode === 'suggest') { pending.push(track); renderHost(); }
@@ -372,21 +475,30 @@ api.onPeerUpload((track) => {
 api.onCaptureData((chunk) => captureLinux.feed?.(chunk));
 api.onCaptureEnded(() => { if (source === 'pc') { toast('PC sound stopped. Check that your sound system is running.'); usePlaylist(); } });
 
-player.onended = () => { if (queue[current + 1]) playAt(current + 1); else renderHost(); };
-player.onplay = player.onpause = player.onloadedmetadata = () => role === 'host' && renderHost();
+player.onended = () => {
+  syncEncoder();
+  if (queue[current + 1]) playAt(current + 1); else renderHost();
+};
+player.onplay = player.onpause = () => { if (role === 'host') { syncEncoder(); renderHost(); } };
+player.onloadedmetadata = () => role === 'host' && renderHost();
 player.ontimeupdate = () => role === 'host' && showTime(player.currentTime, player.duration);
 setInterval(() => role === 'host' && publish(), 1000);
 
 // =====================================================================
 // Listener
 // =====================================================================
-let socket, pc, token, baseUrl, remoteCandidates = [], retries = 0;
-const speaker = new Audio();
+let socket, token, baseUrl, retries = 0;
+let listenerGain = null, decoder = null, playHead = 0;
+let bufferMs = LISTENER_BUFFER_MS, goodBlocks = 0; // the buffer grows after a stall and settles back to the minimum
+const BUFFER_MAX_MS = 150;
+const scheduled = new Set(); // AudioBufferSourceNodes waiting to play or playing
+const rx = { packets: 0, decoded: 0, played: 0, underruns: 0, flushes: 0, dropped: 0, decodeErrors: 0, configs: 0 };
 
 function join(hostPort, roomName) {
   setupAudio();
   baseUrl = `http://${hostPort}`;
   retries = 0;
+  listenerState = null;
   showStage('guest', roomName || 'Connecting…', `Joining ${hostPort}`);
   showAddresses([hostPort]);
   showTrack(null, 'playlist');
@@ -397,13 +509,17 @@ function join(hostPort, roomName) {
 function connect(hostPort) {
   try { socket = new WebSocket(`ws://${hostPort}`); } catch { toast('That address is not valid.'); return leave(); }
   const mine = socket;
+  socket.binaryType = 'arraybuffer';
   socket.onopen = () => socket.send(JSON.stringify({ type: 'join', name: $('my-name').value }));
-  // messages are handled one at a time so signalling stays in order
+  // JSON messages are handled one at a time in order; binary audio packets go straight to the decoder.
   let chain = Promise.resolve();
-  socket.onmessage = (e) => { chain = chain.then(() => guestMessage(JSON.parse(e.data))).catch((err) => console.warn(err)); };
+  socket.onmessage = (e) => {
+    if (typeof e.data !== 'string') { if (role === 'guest') playPacket(e.data); return; }
+    chain = chain.then(() => guestMessage(JSON.parse(e.data))).catch((err) => console.warn(err));
+  };
   socket.onclose = () => {
     if (socket !== mine || role !== 'guest') return;
-    pc?.close(); pc = null;
+    resetPlayback();
     if (++retries > 5) { toast('The room is closed or cannot be reached.'); return leave(); }
     $('subtitle').textContent = 'Connection lost. Trying again…';
     setTimeout(() => { if (socket === mine && role === 'guest') connect(hostPort); }, 1500);
@@ -416,17 +532,15 @@ async function guestMessage(msg) {
     token = msg.token; retries = 0;
     $('title-room').textContent = msg.room;
     $('subtitle').textContent = 'Connected';
-  } else if (msg.type === 'signal') {
-    if (msg.data.sdp) await answer(msg.data.sdp);
-    else if (msg.data.candidate) {
-      if (pc?.remoteDescription) await pc.addIceCandidate(msg.data.candidate);
-      else remoteCandidates.push(msg.data.candidate);
-    }
+  } else if (msg.type === 'audio-config') {
+    configureDecoder(msg);
   } else if (msg.type === 'users') {
     showUsers(msg.users);
   } else if (msg.type === 'art') {
     showArt(msg.art);
   } else if (msg.type === 'state') {
+    const wasPlaying = listenerState?.playing;
+    listenerState = msg;
     showTrack(msg.track, msg.source);
     showTime(msg.position, msg.duration);
     $('add').hidden = msg.mode === 'host';
@@ -434,27 +548,122 @@ async function guestMessage(msg) {
     $('queue-title').textContent = msg.source === 'pc' ? 'Playlist is paused' : 'Queue';
     $('queue').replaceChildren(...msg.queue.map((q) => el('li', { className: q.current ? 'current' : '' },
       el('span', { className: 'label', textContent: q.title }))));
+    if (!msg.playing && wasPlaying) resetPlayback();
+    syncBars();
   }
 }
 
-async function answer(sdp) {
-  pc?.close();
-  pc = new RTCPeerConnection();
-  const mine = socket;
-  pc.onicecandidate = (e) => e.candidate && mine.readyState === 1 &&
-    mine.send(JSON.stringify({ type: 'signal', data: { candidate: e.candidate.toJSON() } }));
-  pc.ontrack = (e) => {
-    e.receiver.jitterBufferTarget = LISTENER_BUFFER_MS;
-    speaker.srcObject = e.streams[0];
-    speaker.play().catch(() => toast('Click anywhere to start the sound.'));
-    analyser.disconnect();
-    ctx.createMediaStreamSource(e.streams[0]).connect(analyser);
+// ---- audio playback: decode the host's Opus packets and play them on a schedule ----
+function listenerGainNode() {
+  if (!listenerGain) {
+    listenerGain = ctx.createGain();
+    listenerGain.gain.value = $('volume').value / 100;
+    listenerGain.connect(ctx.destination);
+  }
+  return listenerGain;
+}
+
+function stopScheduled() {
+  for (const node of scheduled) { try { node.stop(); } catch { /* not started yet */ } }
+  scheduled.clear();
+  playHead = 0;
+}
+
+function resetPlayback() {
+  if (decoder) { try { decoder.close(); } catch { /* already closed */ } decoder = null; }
+  stopScheduled();
+  bufferMs = LISTENER_BUFFER_MS;
+  goodBlocks = 0;
+  rx.flushes++;
+}
+
+function configureDecoder(msg) {
+  if (!ctx || !msg?.description) return;
+  rx.configs++;
+  resetPlayback();
+  decoder = new AudioDecoder({
+    output: (audio) => onDecoded(audio),
+    error: (err) => { rx.decodeErrors++; console.warn('audio decoder', err); },
+  });
+  decoder.configure({
+    codec: 'opus', sampleRate: msg.sampleRate || 48000, numberOfChannels: msg.channels || 2,
+    description: fromBase64(msg.description),
+  });
+  playHead = 0;
+}
+
+function onDecoded(audio) {
+  rx.decoded++;
+  const channels = audio.numberOfChannels, frames = audio.numberOfFrames;
+  const block = new AudioBuffer({ length: frames, numberOfChannels: channels, sampleRate: audio.sampleRate });
+  try {
+    for (let c = 0; c < channels; c++) {
+      const plane = new Float32Array(frames);
+      audio.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+      block.copyToChannel(plane, c);
+    }
+  } catch (err) {
+    rx.decodeErrors++;
+    console.warn('audio decode', err);
+  }
+  audio.close();
+  scheduleBlock(block);
+}
+
+function scheduleBlock(block) {
+  const now = ctx.currentTime;
+  const lead = bufferMs / 1000;
+  if (playHead < now + 0.004) {
+    // First block, or we fell behind: start a fresh buffer just ahead of the speakers.
+    if (playHead) {
+      rx.underruns++;
+      bufferMs = Math.min(BUFFER_MAX_MS, bufferMs + 10); // a stall happened: allow a little more room
+      goodBlocks = 0;
+    }
+    playHead = now + bufferMs / 1000;
+  } else if (playHead > now + lead + 0.3) {
+    playHead = now + lead; // never let latency build up after a stall
+  }
+  const node = ctx.createBufferSource();
+  node.buffer = block;
+  node.connect(listenerGainNode());
+  node.connect(analyser);
+  const at = playHead;
+  try { node.start(at); } catch { return; }
+  scheduled.add(node);
+  node.onended = () => scheduled.delete(node);
+  playHead += block.duration;
+  rx.played++;
+  // After a minute of clean playback, give back the extra buffer 5 ms at a time, down to LISTENER_BUFFER_MS.
+  if (++goodBlocks >= 3000) {
+    goodBlocks = 0;
+    if (bufferMs > LISTENER_BUFFER_MS) {
+      bufferMs -= 5;
+      playHead = Math.max(now + 0.02, playHead - 0.005);
+    }
+  }
+}
+
+function playPacket(buffer) {
+  rx.packets++;
+  if (!decoder || decoder.state !== 'configured' || buffer.byteLength <= AUDIO_HEADER_BYTES) { rx.dropped++; return; }
+  const view = new DataView(buffer);
+  const timestamp = view.getFloat64(4, true); // milliseconds, from the encoder
+  const payload = new Uint8Array(buffer, AUDIO_HEADER_BYTES);
+  try {
+    decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(timestamp * 1000), data: payload }));
+  } catch (err) {
+    rx.decodeErrors++;
+  }
+}
+
+// Read by the evaluation scripts (and handy in DevTools).
+function audioStats() {
+  if (role === 'host') return { role, encoding: !!encoder, encoded: encoderSeq, playing: hostPlaying(), bufferMs: LISTENER_BUFFER_MS };
+  return {
+    role, ...rx, queued: scheduled.size, bufferMs,
+    decoder: decoder?.state || 'none', ctxState: ctx?.state || 'none', baseLatency: ctx?.baseLatency ?? null,
   };
-  await pc.setRemoteDescription(sdp);
-  for (const c of remoteCandidates.splice(0)) await pc.addIceCandidate(c);
-  const reply = await pc.createAnswer();
-  await pc.setLocalDescription({ type: 'answer', sdp: musicSdp(reply.sdp) });
-  mine.send(JSON.stringify({ type: 'signal', data: { sdp: pc.localDescription.toJSON() } }));
 }
 
 async function upload(files) {
@@ -506,7 +715,7 @@ $('seek').oninput = () => { if (role === 'host' && player.duration) player.curre
 $('volume').oninput = () => {
   const v = $('volume').value / 100;
   if (role === 'host') speakerGain.gain.value = v; // only this computer, not the listeners
-  else speaker.volume = v;
+  else if (listenerGain) listenerGain.gain.value = v;
 };
 $('delay').oninput = applyDelay;
 $('mode').onchange = () => { mode = $('mode').value; api.setMode(mode); publish(); };
@@ -524,7 +733,7 @@ document.addEventListener('drop', async (e) => {
   if (role === 'host') addTracks(await api.addFiles(files));
   else if (role === 'guest' && !$('add').hidden) upload(files);
 });
-document.addEventListener('click', () => { if (role === 'guest' && speaker.srcObject && speaker.paused) speaker.play(); });
+document.addEventListener('click', () => { if (role === 'guest' && ctx?.state === 'suspended') ctx.resume(); });
 
 function showRooms(list) {
   $('searching').hidden = list.length > 0;
@@ -533,10 +742,15 @@ function showRooms(list) {
     el('button', { textContent: 'Join', onclick: () => join(`${r.address}:${r.port}`, r.name) }),
   )));
 }
-api.onUsers(showUsers);
+api.onUsers((list) => {
+  showUsers(list);
+  const others = Math.max(0, list.length - 1);
+  if (others !== listeners) { listeners = others; syncEncoder(); }
+});
 // Remember the name between rooms.
 try { $('my-name').value = localStorage.getItem('name') || $('my-name').value; } catch { /* no storage */ }
 $('my-name').onchange = () => { try { localStorage.setItem('name', $('my-name').value); } catch { /* no storage */ } };
 api.onRooms(showRooms);
 api.watchRooms().then(showRooms);
-drawBars();
+api.onWindowHidden((hidden) => { windowMinimized = hidden; syncBars(); });
+syncBars();

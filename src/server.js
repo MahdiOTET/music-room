@@ -1,4 +1,4 @@
-// Room server: WebSocket signalling, file uploads and LAN discovery.
+// Room server: WebSocket messages and audio fan-out, file uploads and LAN discovery.
 const http = require('http');
 const dgram = require('dgram');
 const os = require('os');
@@ -39,7 +39,7 @@ function localAddresses() {
 // Web pages in a normal browser must not be able to talk to the room.
 const fromWebPage = (req) => /^https?:/i.test(req.headers.origin || '');
 
-async function createRoom({ name, hostName, onUsers, uploadDir, onPeerJoin, onPeerLeave, onPeerMessage, onUpload }) {
+async function createRoom({ name, hostName, onUsers, uploadDir, onPeerJoin, onPeerLeave, onUpload }) {
   const roomName = cleanName(name, 'Music Room');
   const peers = new Map(); // id -> { ws, name, token }
   let mode = 'host';
@@ -134,8 +134,6 @@ async function createRoom({ name, hostName, onUsers, uploadDir, onPeerJoin, onPe
         ws.send(JSON.stringify({ type: 'welcome', room: roomName, token: peer.token }));
         onPeerJoin({ id, name: peer.name });
         sendUsers();
-      } else if (msg?.type === 'signal') {
-        onPeerMessage({ id, data: msg.data });
       }
     });
     ws.on('close', () => { if (peers.delete(id)) { onPeerLeave({ id }); sendUsers(); } });
@@ -184,6 +182,10 @@ async function createRoom({ name, hostName, onUsers, uploadDir, onPeerJoin, onPe
     broadcast(msg) {
       const text = JSON.stringify(msg);
       for (const { ws } of peers.values()) if (ws.readyState === 1) ws.send(text);
+    },
+    // One encoded audio packet for every listener; the host encodes it once.
+    broadcastBinary(buffer) {
+      for (const { ws } of peers.values()) if (ws.readyState === 1) ws.send(buffer, { binary: true });
     },
     close() {
       clearInterval(heartbeat);

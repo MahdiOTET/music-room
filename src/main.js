@@ -66,7 +66,6 @@ ipcMain.handle('host:start', async (_e, { name, hostName }) => {
     onUsers: (list) => emit('users', list),
     onPeerJoin: (p) => emit('peer:join', p),
     onPeerLeave: (p) => emit('peer:leave', p),
-    onPeerMessage: (m) => emit('peer:signal', m),
     onUpload: async ({ file, title, from }) => emit('peer:upload', { ...(await describe(file, title)), from }),
   });
   return { name: room.name, port: room.port, addresses: room.addresses, users: room.users() };
@@ -75,6 +74,7 @@ ipcMain.handle('host:stop', () => closeRoom());
 ipcMain.on('host:mode', (_e, mode) => room?.setMode(mode));
 ipcMain.on('host:send', (_e, id, msg) => room?.send(id, msg));
 ipcMain.on('host:broadcast', (_e, msg) => room?.broadcast(msg));
+ipcMain.on('audio:packet', (_e, packet) => { if (room && packet) room.broadcastBinary(Buffer.from(packet)); });
 
 ipcMain.handle('clipboard:write', (_e, text) => clipboard.writeText(String(text).slice(0, 100)));
 
@@ -113,6 +113,9 @@ function createWindow() {
     title: 'Music Room', icon: path.join(__dirname, 'icon.png'), backgroundColor: '#0c0a14', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
+  // document.hidden does not change when the window is minimized on Windows, so tell the page directly.
+  const sendHidden = () => emit('window:hidden', win.isMinimized() || !win.isVisible());
+  for (const event of ['minimize', 'restore', 'hide', 'show']) win.on(event, sendHidden);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // Allow the page to reload itself (used when leaving a room), nothing else.
   win.webContents.on('will-navigate', (e, url) => { if (url !== win.webContents.getURL()) e.preventDefault(); });
