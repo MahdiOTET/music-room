@@ -22,10 +22,12 @@ const MRAudio = (() => {
 
   let decoder = null;
   let playHead = 0;
+  let lastScheduledEnd = 0;
   let bufferMs = BUFFER_MS;
   let goodBlocks = 0;
   const scheduled = new Set();
-  const rx = { packets: 0, decoded: 0, played: 0, underruns: 0, flushes: 0, dropped: 0, decodeErrors: 0, configs: 0 };
+  const MAX_LEAD_S = 3; // never let a backlog grow beyond this; blocks beyond it are skipped, never overlapped
+  const rx = { packets: 0, decoded: 0, played: 0, underruns: 0, flushes: 0, dropped: 0, skipped: 0, overlaps: 0, decodeErrors: 0, configs: 0, maxLeadMs: 0 };
   let lastConfig = null;
 
   let encoder = null;
@@ -164,6 +166,7 @@ const MRAudio = (() => {
     for (const node of scheduled) { try { node.stop(); } catch { /* not started */ } }
     scheduled.clear();
     playHead = 0;
+    lastScheduledEnd = 0;
   }
 
   function resetPlayback() {
@@ -216,7 +219,6 @@ const MRAudio = (() => {
 
   function scheduleBlock(block) {
     const now = ctx.currentTime;
-    const lead = bufferMs / 1000;
     if (playHead < now + 0.004) {
       if (playHead) {
         rx.underruns++;
@@ -224,25 +226,28 @@ const MRAudio = (() => {
         goodBlocks = 0;
       }
       playHead = now + bufferMs / 1000;
-    } else if (playHead > now + lead + 0.3) {
-      playHead = now + lead;
+    } else if (playHead > now + MAX_LEAD_S) {
+      // A huge backlog arrived after a long stall. Skipping new blocks keeps latency bounded;
+      // moving playHead backwards would overlap audio that is already scheduled.
+      rx.skipped++;
+      return;
     }
+    rx.maxLeadMs = Math.max(rx.maxLeadMs, Math.round((playHead - now) * 1000));
     const node = ctx.createBufferSource();
     node.buffer = block;
     node.connect(listenerGainNode());
     node.connect(analyser);
     const at = playHead;
     try { node.start(at); } catch { return; }
+    if (at < lastScheduledEnd - 0.0005) rx.overlaps++;
+    lastScheduledEnd = at + block.duration;
     scheduled.add(node);
     node.onended = () => scheduled.delete(node);
     playHead += block.duration;
     rx.played++;
     if (++goodBlocks >= 3000) {
       goodBlocks = 0;
-      if (bufferMs > BUFFER_MS) {
-        bufferMs -= 5;
-        playHead = Math.max(now + 0.02, playHead - 0.005);
-      }
+      if (bufferMs > BUFFER_MS) bufferMs -= 5;
     }
   }
 
