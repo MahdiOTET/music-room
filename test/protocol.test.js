@@ -604,6 +604,289 @@ async function makeApp(timers = {}, dataDir) {
     await app.close();
   });
 
+  // ---- 6b. rename room & members ----
+  await test('rename room and members: permissions, validation, owner names and persistence', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-rename-'));
+    const app = await makeApp({}, dir);
+    const created = await createRoom(app.port, { session: S('1'), name: 'Alice', roomName: 'Old Room' });
+    const { c: A } = await join(app.port, created.roomId, S('1'), 'Alice', created.adminCode);
+    const { c: B } = await join(app.port, created.roomId, S('2'), 'Bob');
+    await A.state((m) => m.users.length === 2);
+
+    // Only the host can rename the room.
+    B.send({ type: 'rename-room', name: 'Hacked' });
+    await sleep(80);
+    assert.equal((await A.state()).room.name, 'Old Room');
+    const lobby = await connect(app.port);
+    lobby.send({ type: 'lobby' });
+    await lobby.waitMsg((m) => m.type === 'lobby');
+
+    A.send({ type: 'rename-room', name: '  New Room  ' });
+    const renamed = await B.state((m) => m.room.name === 'New Room');
+    assert.equal(renamed.room.name, 'New Room');
+    await lobby.waitMsg((m) => m.type === 'lobby' && m.rooms[0].name === 'New Room');
+
+    // Empty room name is rejected with an error.
+    const curErr = A.cursor();
+    A.send({ type: 'rename-room', name: '   ' });
+    const err = await A.waitMsg((m) => m.type === 'error', { from: curErr });
+    assert.match(err.message, /empty/i);
+    assert.equal((await A.state()).room.name, 'New Room');
+
+    // Anyone can rename themselves; track owner names update.
+    B.send({ type: 'rename-self', name: 'Bobby' });
+    await A.state((m) => m.users.some((u) => u.name === 'Bobby'));
+    await B.state((m) => m.you.name === 'Bobby');
+    A.send({ type: 'set-mode', mode: 'all' });
+    await B.state((m) => m.room.mode === 'all');
+    B.send({ type: 'add-tracks', tracks: [mkTrack('bobby-track')] });
+    await A.state((m) => m.playlist.some((t) => t.id === 'bobby-track' && t.ownerName === 'Bobby'));
+    A.send({ type: 'rename-self', name: 'Alicia' });
+    await B.state((m) => m.users.some((u) => u.name === 'Alicia'));
+    const curEmpty = B.cursor();
+    B.send({ type: 'rename-self', name: '' });
+    const err2 = await B.waitMsg((m) => m.type === 'error', { from: curEmpty });
+    assert.match(err2.message, /empty/i);
+
+    // Names persist across a server restart.
+    await sleep(200);
+    await app.close();
+    const app2 = await makeApp({}, dir);
+    const { c: A2, welcome } = await join(app2.port, created.roomId, S('1'), 'Alicia', created.adminCode);
+    assert.equal(welcome.snapshot.room.name, 'New Room');
+    assert.ok(welcome.snapshot.users.some((u) => u.name === 'Alicia'));
+    const { c: B2 } = await join(app2.port, created.roomId, S('2'), 'Bobby');
+    await A2.state((m) => m.playlist.some((t) => t.id === 'bobby-track' && t.ownerName === 'Bobby'));
+    A2.close(); B2.close(); lobby.close();
+    await app2.close();
+  });
+
+  // ---- 6c. shuffle, repeat, reorder ----
+  await test('shuffle, repeat modes, reorder and persistence of playback options', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-shuffle-'));
+    const app = await makeApp({}, dir);
+    const created = await createRoom(app.port, { session: S('1'), name: 'Alice', roomName: 'Shuffle Room' });
+    const { c: A } = await join(app.port, created.roomId, S('1'), 'Alice', created.adminCode);
+    const { c: B } = await join(app.port, created.roomId, S('2'), 'Bob');
+    await A.state((m) => m.users.length === 2);
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-t1'), mkTrack('track-t2'), mkTrack('track-t3'), mkTrack('track-t4')] });
+    const started = await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t1');
+    assert.ok(started);
+    await B.state((m) => m.playlist.length === 4 && m.playback.currentTrackId === 'track-t1' && m.playback.status === 'playing');
+
+    const playToEnd = async (trackId) => {
+      const from = B.cursor();
+      A.send({ type: 'track-ended', trackId });
+      return from;
+    };
+    // Repeat off: ends after the last track.
+    let from = await playToEnd('track-t1');
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t2', { from });
+    from = await playToEnd('track-t2');
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t3', { from });
+    from = await playToEnd('track-t3');
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t4', { from });
+    from = await playToEnd('track-t4');
+    await B.waitMsg((m) => m.type === 'state' && m.playback.status === 'idle' && !m.playback.currentTrackId, { from });
+
+    // Repeat one: natural end replays the same track; manual next still advances.
+    B.send({ type: 'set-repeat', mode: 'one' });
+    await sleep(60);
+    assert.equal((await A.state()).playback.repeat, 'off');
+    A.send({ type: 'set-repeat', mode: 'one' });
+    await B.state((m) => m.playback.repeat === 'one');
+    from = A.cursor();
+    A.send({ type: 'play-track', id: 'track-t1' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t1', { from });
+    await B.state((m) => m.playback.status === 'playing' && m.playback.currentTrackId === 'track-t1');
+    from = A.cursor();
+    A.send({ type: 'track-ended', trackId: 'track-t1' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t1' && m.position === 0, { from });
+    await B.state((m) => m.playback.status === 'playing' && m.playback.currentTrackId === 'track-t1');
+    from = B.cursor();
+    A.send({ type: 'next' });
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t2', { from });
+
+    // Repeat all: last track wraps to the first.
+    A.send({ type: 'set-repeat', mode: 'all' });
+    await B.state((m) => m.playback.repeat === 'all');
+    from = A.cursor();
+    A.send({ type: 'play-track', id: 'track-t4' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t4', { from });
+    await B.state((m) => m.playback.currentTrackId === 'track-t4' && m.playback.status === 'playing');
+    from = B.cursor();
+    A.send({ type: 'track-ended', trackId: 'track-t4' });
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t1' && m.playback.status === 'playing', { from });
+    from = B.cursor();
+    A.send({ type: 'prev' });
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t4', { from }); // wrapped backwards
+
+    // Shuffle: visits every track once in a random order, then stops with repeat off.
+    A.send({ type: 'set-repeat', mode: 'off' });
+    await B.state((m) => m.playback.repeat === 'off');
+    A.send({ type: 'set-shuffle', enabled: true });
+    await B.state((m) => m.playback.shuffle === true);
+    from = A.cursor();
+    A.send({ type: 'play-track', id: 'track-t1' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t1', { from });
+    const seen = ['track-t1'];
+    for (let i = 0; i < 3; i++) {
+      from = B.cursor();
+      A.send({ type: 'next' });
+      const st = await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId !== seen[seen.length - 1] && m.playback.status === 'playing', { from });
+      seen.push(st.playback.currentTrackId);
+    }
+    assert.deepEqual([...seen].sort(), ['track-t1', 'track-t2', 'track-t3', 'track-t4']);
+    // A new track added while shuffled is included.
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-t5')] });
+    await B.state((m) => m.playlist.length === 5);
+    from = B.cursor();
+    A.send({ type: 'next' });
+    await B.waitMsg((m) => m.type === 'state' && m.playback.currentTrackId === 'track-t5' && m.playback.status === 'playing', { from });
+    from = B.cursor();
+    A.send({ type: 'next' });
+    await B.waitMsg((m) => m.type === 'state' && m.playback.status === 'idle', { from });
+    // Shuffle off restores playlist order; reorder works for host only.
+    A.send({ type: 'set-shuffle', enabled: false });
+    await B.state((m) => m.playback.shuffle === false);
+    from = B.cursor();
+    B.send({ type: 'move-track', id: 'track-t4', toIndex: 0 });
+    await sleep(60);
+    assert.deepEqual((await A.state()).playlist.map((t) => t.id), ['track-t1', 'track-t2', 'track-t3', 'track-t4', 'track-t5']);
+    A.send({ type: 'move-track', id: 'track-t4', toIndex: 0 });
+    await B.waitMsg((m) => m.type === 'state' && m.playlist[0].id === 'track-t4', { from });
+
+    // Shuffle off accepts a new track and toggles. Persist options across restart.
+    A.send({ type: 'set-shuffle', enabled: true });
+    await B.state((m) => m.playback.shuffle === true);
+    A.send({ type: 'set-repeat', mode: 'all' });
+    await B.state((m) => m.playback.repeat === 'all');
+    from = A.cursor();
+    A.send({ type: 'play-track', id: 'track-t4' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-t4', { from });
+    await B.state((m) => m.playback.status === 'playing' && m.playback.currentTrackId === 'track-t4');
+    await sleep(200);
+    A.close(); B.close();
+    await app.close();
+    const app2 = await makeApp({}, dir);
+    const { c: A2, welcome } = await join(app2.port, created.roomId, S('1'), 'Alice', created.adminCode);
+    assert.equal(welcome.snapshot.playback.shuffle, true);
+    assert.equal(welcome.snapshot.playback.repeat, 'all');
+    assert.equal(welcome.snapshot.playback.status, 'paused');
+    assert.deepEqual(welcome.snapshot.playlist.map((t) => t.id), ['track-t4', 'track-t1', 'track-t2', 'track-t3', 'track-t5']);
+    A2.close();
+    await app2.close();
+  });
+
+  // ---- 6d. clear playlist, clear unavailable, remove my songs ----
+  await test('clear playlist, clear unavailable and remove my songs', async () => {
+    const app = await makeApp({ blackoutGraceMs: 60000 });
+    const created = await createRoom(app.port, { session: S('1'), name: 'Alice', roomName: 'Clear Room' });
+    const { c: A } = await join(app.port, created.roomId, S('1'), 'Alice', created.adminCode);
+    const { c: B } = await join(app.port, created.roomId, S('2'), 'Bob');
+    await A.state((m) => m.users.length === 2);
+    A.send({ type: 'set-mode', mode: 'all' });
+    await B.state((m) => m.room.mode === 'all');
+
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-a1'), mkTrack('track-a2')] });
+    await B.state((m) => m.playlist.length === 2 && m.playback.currentTrackId === 'track-a1');
+    B.send({ type: 'add-tracks', tracks: [mkTrack('track-b1'), mkTrack('track-b2')] });
+    await A.state((m) => m.playlist.length === 4);
+    // Non-admin cannot clear or remove others' songs.
+    B.send({ type: 'clear-playlist' });
+    B.send({ type: 'clear-unavailable' });
+    await sleep(80);
+    assert.equal((await A.state()).playlist.length, 4);
+
+    // Bob leaves -> his songs become unavailable; Alice clears them.
+    B.close();
+    await A.state((m) => m.playlist.find((t) => t.id === 'track-b1')?.available === false && m.playlist.find((t) => t.id === 'track-b2')?.available === false);
+    A.send({ type: 'clear-unavailable' });
+    const clearedUnavail = await A.state((m) => m.playlist.length === 2 && m.playlist.every((t) => t.id === 'track-a1' || t.id === 'track-a2'));
+    assert.equal(clearedUnavail.playback.currentTrackId, 'track-a1');
+    assert.equal(clearedUnavail.playback.status, 'playing');
+
+    // Clear unavailable while the current track is in blackout -> cancels it and goes idle.
+    const { c: B2 } = await join(app.port, created.roomId, S('2'), 'Bob');
+    await A.state((m) => m.users.length === 2);
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-a3')] });
+    await A.state((m) => m.playlist.some((t) => t.id === 'track-a3'));
+    // Make a3 current then have Bob own a track that becomes current.
+    const fromA = A.cursor();
+    A.send({ type: 'play-track', id: 'track-a3' });
+    await A.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-a3', { from: fromA });
+    A.send({ type: 'restore', trackIds: ['track-a1', 'track-a2', 'track-a3'] });
+    // Bob adds b3 and Alice plays it; Bob leaves -> blackout paused state.
+    B2.send({ type: 'add-tracks', tracks: [mkTrack('track-b3')] });
+    await A.state((m) => m.playlist.some((t) => t.id === 'track-b3' && t.available));
+    const fromB3 = B2.cursor();
+    A.send({ type: 'play-track', id: 'track-b3' });
+    await B2.waitMsg((m) => m.type === 'you-are-up' && m.trackId === 'track-b3', { from: fromB3 });
+    B2.close();
+    await A.state((m) => m.playback.status === 'paused' && m.playback.currentTrackId === 'track-b3');
+    const cur = A.cursor();
+    A.send({ type: 'clear-unavailable' });
+    const idle = await A.waitMsg((m) => m.type === 'state' && m.playback.status === 'idle' && !m.playback.currentTrackId, { from: cur });
+    assert.ok(!idle.playlist.some((t) => t.id === 'track-b3'));
+
+    // Remove my songs: removes only the caller's playlist and suggested songs, advances if needed.
+    A.send({ type: 'clear-playlist' });
+    await A.state((m) => m.playlist.length === 0 && m.playback.status === 'idle');
+    const { c: B3 } = await join(app.port, created.roomId, S('2'), 'Bob');
+    await A.state((m) => m.users.length === 2);
+    B3.send({ type: 'add-tracks', tracks: [mkTrack('track-b4')] });
+    await A.state((m) => m.playlist.length === 1 && m.playback.currentTrackId === 'track-b4');
+    const restoredA = A.cursor();
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-a4')] });
+    await A.state((m) => m.playlist.length === 2);
+    A.send({ type: 'set-mode', mode: 'suggest' });
+    await B3.state((m) => m.room.mode === 'suggest');
+    B3.send({ type: 'add-tracks', tracks: [mkTrack('track-b5')] });
+    await A.state((m) => m.suggestions.length === 1);
+    A.send({ type: 'set-mode', mode: 'all' });
+    await B3.state((m) => m.room.mode === 'all');
+    const curRem = A.cursor();
+    B3.send({ type: 'remove-my-tracks' });
+    const afterMine = await A.waitMsg((m) => m.type === 'state' && !m.playlist.some((t) => t.id === 'track-b4') && m.suggestions.length === 0, { from: curRem });
+    assert.deepEqual(afterMine.playlist.map((t) => t.id), ['track-a4']);
+    assert.equal(afterMine.playback.currentTrackId, 'track-a4');
+    assert.equal(afterMine.playback.status, 'playing');
+
+    // Clearing the playlist stops playback and emits stream-stop.
+    const curClear = A.cursor();
+    A.send({ type: 'clear-playlist' });
+    const empty = await A.waitMsg((m) => m.type === 'state' && m.playlist.length === 0, { from: curClear });
+    assert.equal(empty.playback.status, 'idle');
+    assert.equal(empty.playback.currentTrackId, null);
+    assert.ok(A.msgs.slice(curClear).some((m) => m.type === 'stream-stop' && m.reason === 'cleared'));
+
+    A.close(); B3.close();
+    await app.close();
+  });
+
+  // ---- 6e. clear playlist while PC sound is live ----
+  await test('clear playlist keeps PC sound live', async () => {
+    const app = await makeApp();
+    const created = await createRoom(app.port, { session: S('1'), name: 'Alice', roomName: 'PC Clear' });
+    const { c: A } = await join(app.port, created.roomId, S('1'), 'Alice', created.adminCode);
+    await A.state((m) => m.users.length === 1);
+    A.send({ type: 'add-tracks', tracks: [mkTrack('track-p1')] });
+    await A.waitMsg((m) => m.type === 'you-are-up');
+    A.send({ type: 'audio-start', source: 'pcsound', description: DESC, sampleRate: 48000, channels: 2 });
+    await A.state((m) => m.playback.mode === 'pcsound' && !!m.pcStream);
+    const cur = A.cursor();
+    A.send({ type: 'clear-playlist' });
+    const st = await A.waitMsg((m) => m.type === 'state' && m.playlist.length === 0, { from: cur });
+    assert.equal(st.playback.mode, 'pcsound');
+    assert.ok(st.pcStream);
+    const cur2 = A.cursor();
+    A.send({ type: 'stop-pcsound' });
+    const back = await A.waitMsg((m) => m.type === 'state' && m.playback.mode === 'playlist', { from: cur2 });
+    assert.equal(back.playback.status, 'idle');
+    A.close();
+    await app.close();
+  });
+
   // ---- 7. static files, info, QR ----
   await test('HTTPS static pages and API endpoints', async () => {
     const app = await makeApp();

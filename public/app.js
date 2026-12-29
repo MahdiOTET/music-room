@@ -43,6 +43,16 @@ function el(tag, props = {}, ...children) {
   if (children.length) node.append(...children);
   return node;
 }
+function icon(name, extraClass = '') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', `icon ${extraClass}`.trim());
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+const initial = (name) => (String(name || '?').trim()[0] || '?').toUpperCase();
 function safeStoreGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function safeStoreSet(key, value) {
   try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch { /* private mode */ }
@@ -63,30 +73,100 @@ const secure = () => window.isSecureContext === true;
 
 // ---------- modal ----------
 let modalResolve = null;
-function showModal({ title, body, actions, dismissable = false }) {
+let modalKeyHandler = null;
+let modalReturnFocus = null;
+function showModal({ title, body, actions, dismissable = false, icon: iconName = null }) {
   return new Promise((resolve) => {
     if (modalResolve) { const old = modalResolve; modalResolve = null; old(null); }
     modalResolve = resolve;
+    modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     $('modal-title').textContent = title || '';
     const lines = Array.isArray(body) ? body : [body];
-    $('modal-body').replaceChildren(...lines.filter(Boolean).map((text) => el('p', { textContent: text })));
+    $('modal-body').replaceChildren(...lines.filter(Boolean).map((part) => (
+      part instanceof Node ? part : el('p', { textContent: String(part) })
+    )));
     const list = actions || [{ label: 'OK', value: true, primary: true }];
     $('modal-actions').replaceChildren(...list.map((a) => el('button', {
-      className: `${a.primary ? 'primary' : ''} ${a.danger ? 'danger' : ''}`.trim(),
+      type: 'button',
+      className: `btn ${a.primary ? 'primary' : ''} ${a.danger ? 'danger' : ''}`.trim(),
       textContent: a.label,
       onclick: () => closeModal(a.value),
     })));
+    const mi = $('modal-icon');
+    const hasDanger = list.some((a) => a.danger);
+    const shownIcon = iconName || (hasDanger ? 'alert' : null);
+    mi.hidden = !shownIcon;
+    mi.className = `modal-icon ${shownIcon === 'edit' ? 'edit' : ''}`.trim();
+    if (shownIcon) mi.querySelector('use').setAttribute('href', shownIcon === 'edit' ? '#i-edit' : '#i-alert');
     $('modal').hidden = false;
     $('modal').dataset.dismissable = dismissable ? '1' : '';
+    modalKeyHandler = (e) => {
+      if (e.key === 'Escape' && dismissable) { e.preventDefault(); closeModal(null); return; }
+      if (e.key !== 'Tab') return;
+      const focusables = [...$('modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+        .filter((n) => n.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', modalKeyHandler);
+    const primary = $('modal-actions').querySelector('button.primary');
+    if (primary) setTimeout(() => { try { primary.focus({ preventScroll: true }); } catch { /* ignore */ } }, 0);
   });
 }
 function closeModal(value) {
   $('modal').hidden = true;
-  if (modalResolve) { const resolve = modalResolve; modalResolve = null; resolve(value); }
+  if (modalKeyHandler) { document.removeEventListener('keydown', modalKeyHandler); modalKeyHandler = null; }
+  const resolve = modalResolve;
+  modalResolve = null;
+  if (resolve) resolve(value);
+  const back = modalReturnFocus;
+  modalReturnFocus = null;
+  if (back && typeof back.focus === 'function') { try { back.focus({ preventScroll: true }); } catch { /* ignore */ } }
 }
 $('modal').addEventListener('click', (e) => {
   if (e.target === $('modal') && $('modal').dataset.dismissable === '1') closeModal(null);
 });
+function confirmModal({ title, body, confirmLabel, danger = true, cancelLabel = 'Cancel' }) {
+  return showModal({
+    title, body, dismissable: true,
+    actions: [
+      { label: cancelLabel, value: false },
+      { label: confirmLabel, value: true, primary: true, danger },
+    ],
+  }).then((v) => v === true);
+}
+function showPromptModal({ title, label, value = '', maxLength = 40, placeholder = '', saveLabel = 'Save' }) {
+  const input = el('input', { type: 'text', value, maxLength, placeholder, autocomplete: 'off', spellcheck: false });
+  input.setAttribute('aria-label', label || title);
+  const err = el('p', { className: 'modal-error' });
+  const field = label ? el('label', {}, label, input) : input;
+  const promise = showModal({
+    title, body: [field, err], icon: 'edit', dismissable: true,
+    actions: [{ label: 'Cancel', value: null }, { label: saveLabel, value: 'save', primary: true }],
+  });
+  const saveBtn = $('modal-actions').lastElementChild;
+  saveBtn.addEventListener('click', (e) => {
+    if (!input.value.trim()) {
+      e.stopPropagation();
+      e.preventDefault();
+      err.textContent = 'Please enter a name.';
+      input.focus();
+    }
+  }, true);
+  input.addEventListener('input', () => { if (err.textContent) err.textContent = ''; });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveBtn.click(); }
+  });
+  setTimeout(() => { try { input.focus(); input.select(); } catch { /* ignore */ } }, 20);
+  return promise.then((choice) => {
+    if (choice !== 'save') return null;
+    const next = input.value.trim();
+    return next || null;
+  });
+}
 
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch { /* fallback below */ }
@@ -99,11 +179,13 @@ async function copyText(text) {
 }
 
 // ---------- global state ----------
-let view = 'lobby';
+let view = 'lobby'; // which screen is showing: 'lobby' or 'room'
+let inRoom = false; // still connected to a room (even while the lobby/menu screen is open)
 let roomId = null;
 let session = getOrCreateSession();
 let adminCode = null;
-let ws = null;
+let ws = null; // room WebSocket
+let lobbyWs = null; // lobby/menu WebSocket
 let leaveRequested = false;
 let replaced = false;
 let roomGone = false;
@@ -122,6 +204,12 @@ let seeking = false;
 let captureStartedAt = 0;
 let ownerBlockedTrackId = null;
 let warnedNoHandles = false;
+let queueQuery = '';
+let settingsOpen = false;
+let currentPalette = null;
+let paletteKey = '';
+let paletteToken = 0;
+let activeBgLayer = 1;
 
 let lobbyRooms = [];
 let lobbyServerNow = Date.now();
@@ -206,37 +294,83 @@ function renderServerShare() {
   qr.src = `/api/qr.svg?text=${encodeURIComponent(urls[0])}`;
   qr.hidden = false;
 }
+function roomIsCurrent(r) {
+  return inRoom && r.id === roomId;
+}
+async function openRoomTarget(id, name) {
+  if (inRoom && id === roomId) { returnToRoom(); return; }
+  if (inRoom) {
+    const ok = await confirmModal({
+      title: `Leave ${state?.room?.name || 'this room'}?`,
+      body: [`Opening "${name}" will leave your current room. Your songs will stop being available while you are away.`],
+      confirmLabel: 'Leave and open',
+    });
+    if (!ok) return;
+    allowUnload = true;
+  }
+  location.href = `/r/${id}`;
+}
+async function openAddressTarget(url) {
+  if (inRoom) {
+    const ok = await confirmModal({
+      title: `Leave ${state?.room?.name || 'this room'}?`,
+      body: ['Opening another server will leave your current room. Your songs will stop being available while you are away.'],
+      confirmLabel: 'Leave and open',
+    });
+    if (!ok) return;
+    allowUnload = true;
+  }
+  location.href = url;
+}
 function renderLobby() {
   const rooms = lobbyRooms;
   $('no-rooms').hidden = rooms.length > 0;
   $('rooms').replaceChildren(...rooms.map((r) => {
-    const li = el('li');
+    const current = roomIsCurrent(r);
+    const li = el('li', { className: `room-row ${current ? 'current-room' : ''}`.trim() });
+    li.append(el('div', { className: 'room-avatar', 'aria-hidden': 'true', textContent: initial(r.name) }));
     const label = el('button', {
-      className: 'label', title: `Join ${r.name}`,
-      onclick: () => { location.href = `/r/${r.id}`; },
+      type: 'button', className: 'label', title: `Open ${r.name}`,
+      onclick: () => openRoomTarget(r.id, r.name),
     });
-    label.append(el('span', { className: 'room-name', textContent: r.name }));
+    const nameRow = el('span', { className: 'room-name', textContent: r.name });
+    if (current) nameRow.append(el('span', { className: 'in-badge', textContent: "You're here" }));
+    label.append(nameRow);
     const bits = [`${r.online} online`, `${r.tracks} ${r.tracks === 1 ? 'song' : 'songs'}`];
     if (r.streaming === 'pc') bits.push('PC sound live');
     else if (r.streaming === 'playlist') bits.push('Playing');
     else if (r.status === 'paused') bits.push('Paused');
-    const meta = el('span', { className: 'room-meta', textContent: bits.join(' · ') });
+    const meta = el('span', { className: 'room-meta' });
+    if (r.streaming === 'playlist' || r.status === 'playing') meta.append(el('span', { className: 'live-dot', 'aria-hidden': 'true' }));
+    meta.append(bits.join(' · '));
     if (r.online === 0) {
       const localDeadline = lobbyReceivedAt + ((r.closesAt || (r.emptySince + 3600000)) - lobbyServerNow);
-      const span = el('span', { className: 'room-meta countdown' });
+      const span = el('span', { className: 'countdown' });
       span.dataset.deadline = String(localDeadline);
       meta.append(' · empty, closes in ', span);
     }
     label.append(meta);
-    li.append(label, el('button', { textContent: 'Join', onclick: () => { location.href = `/r/${r.id}`; } }));
+    const btn = el('button', {
+      type: 'button', className: 'join-btn', textContent: current ? 'Open' : 'Join',
+      onclick: () => openRoomTarget(r.id, r.name),
+    });
+    li.append(label, btn);
     return li;
   }));
+  if (inRoom) renderActiveRoom();
+}
+function closeLobbySocket() {
+  if (!lobbyWs) return;
+  const sock = lobbyWs;
+  lobbyWs = null;
+  try { sock.close(); } catch { /* ignore */ }
 }
 function connectLobby() {
   if (view !== 'lobby') return;
+  if (lobbyWs && lobbyWs.readyState <= 1) return;
   let sock;
   try { sock = new WebSocket(`wss://${location.host}/ws`); } catch { return; }
-  ws = sock;
+  lobbyWs = sock;
   sock.onopen = () => { lobbyRetries = 0; try { sock.send(JSON.stringify({ type: 'lobby' })); } catch { /* closed */ } };
   sock.onmessage = (e) => {
     if (typeof e.data !== 'string') return;
@@ -250,15 +384,17 @@ function connectLobby() {
     } else if (msg.type === 'room-created') {
       if (msg.session) { session = msg.session; safeStoreSet(SESSION_KEY, session); }
       safeStoreSet(ADMIN_KEY(msg.roomId), msg.adminCode);
+      allowUnload = true;
       location.href = `/r/${msg.roomId}`;
     } else if (msg.type === 'error') {
       toast(msg.message || 'Could not create the room.');
       $('create').disabled = false;
+      if (inRoom) allowUnload = false;
     }
   };
   sock.onclose = () => {
-    if (view !== 'lobby' || ws !== sock) return;
-    ws = null;
+    if (view !== 'lobby' || lobbyWs !== sock) return;
+    lobbyWs = null;
     lobbyRetries++;
     setTimeout(connectLobby, Math.min(1000 * lobbyRetries, 4000));
   };
@@ -270,20 +406,124 @@ function addressToUrl(value) {
   if (!v.includes(':')) v += ':41235';
   return `https://${v}/`;
 }
+function renderMenuChrome() {
+  const active = inRoom && !!state;
+  $('active-room-card').hidden = !active;
+  $('lobby-room-chip').hidden = !active;
+  $('other-room-note').hidden = !inRoom;
+  const name = state?.room?.name || 'your room';
+  if (inRoom) {
+    $('lobby-heading').textContent = 'Find a room, or start your own';
+    $('lobby-sub').textContent = `You're still connected to ${name} — the music keeps playing while you browse.`;
+  } else {
+    $('lobby-heading').textContent = 'Find a room, or start your own';
+    $('lobby-sub').textContent = 'Listen together on your network. No app to install — everyone joins from a browser.';
+  }
+  renderActiveRoom();
+}
+function renderActiveRoom() {
+  if (!inRoom || !state) {
+    $('active-room-card').hidden = true;
+    $('lobby-room-chip').hidden = true;
+    return;
+  }
+  const s = state;
+  const pc = s.playback.mode === 'pcsound';
+  const cur = pc ? null : (s.playlist.find((t) => t.id === s.playback.currentTrackId) || null);
+  const playing = pc ? !!s.pcStream : s.playback.status === 'playing';
+  const statusWord = pc ? 'PC sound' : (playing ? 'Playing' : (s.playback.status === 'paused' ? 'Paused' : 'Idle'));
+  let trackLine;
+  if (pc) trackLine = s.pcStream ? `PC sound live from ${s.pcStream.streamerName}` : 'PC sound';
+  else if (cur) trackLine = `${cur.title}${cur.artist ? ` · ${cur.artist}` : ''}`;
+  else trackLine = 'Nothing playing yet';
+  const host = s.users.find((u) => u.isAdmin)?.name;
+  const metaBits = [`${s.users.length} ${s.users.length === 1 ? 'listener' : 'listeners'}`];
+  if (host) metaBits.push(`Host: ${host}`);
+
+  const activeCover = $('active-cover');
+  activeCover.replaceChildren();
+  if (cur?.cover) activeCover.append(el('img', { src: cur.cover, alt: '' }));
+  $('active-room-name').textContent = s.room.name;
+  const meta = $('active-room-meta');
+  meta.replaceChildren();
+  if (playing) {
+    const eq = el('span', { className: 'eq', 'aria-hidden': 'true' });
+    eq.append(el('b'), el('b'), el('b'));
+    meta.append(eq);
+  }
+  meta.append(el('b', { textContent: trackLine }), document.createTextNode(` · ${metaBits.join(' · ')}`));
+  $('active-room-card').hidden = false;
+
+  const chip = $('lobby-room-chip');
+  chip.replaceChildren();
+  const mini = el('span', { className: 'mini-cover', 'aria-hidden': 'true' });
+  if (cur?.cover) mini.append(el('img', { src: cur.cover, alt: '' }));
+  const info = el('span', { className: 'mini-info' });
+  info.append(el('b', { textContent: s.room.name }), el('span', { textContent: `${statusWord} · ${trackLine}` }));
+  chip.append(mini, info, el('button', {
+    type: 'button', className: 'btn primary sm', onclick: () => returnToRoom(),
+    ...{},
+  }, icon('back'), 'Return to room'));
+  chip.hidden = false;
+}
+function showLobbyScreen({ push = false } = {}) {
+  if (!inRoom) return;
+  view = 'lobby';
+  if (push) history.pushState({ menu: true }, '', '/');
+  $('start').hidden = false;
+  $('stage').hidden = true;
+  $('share-popover').hidden = true;
+  $('clear-menu').hidden = true;
+  $('clear-menu-btn')?.setAttribute('aria-expanded', 'false');
+  $('my-name').value = getName();
+  renderMenuChrome();
+  renderLobby();
+  connectLobby();
+  applyCurrentTheme();
+}
+function openMenu() {
+  if (!inRoom) return;
+  showLobbyScreen({ push: true });
+  window.scrollTo(0, 0);
+}
+function showRoomScreen({ push = false } = {}) {
+  if (!inRoom) return;
+  view = 'room';
+  if (push) history.pushState(null, '', `/r/${roomId}`);
+  else if (location.pathname !== `/r/${roomId}`) history.replaceState(null, '', `/r/${roomId}`);
+  closeLobbySocket();
+  $('start').hidden = true;
+  $('stage').hidden = false;
+  $('share-popover').hidden = true;
+  if (state) {
+    lastRenderSignature = '';
+    renderState(state);
+  }
+  applyCurrentTheme();
+  updateSoundBanner();
+  syncBars();
+}
+function returnToRoom() {
+  showRoomScreen({ push: true });
+  window.scrollTo(0, 0);
+}
 async function enterLobby() {
   view = 'lobby';
+  inRoom = false;
   roomId = null;
   $('start').hidden = false;
   $('stage').hidden = true;
   $('my-name').value = getName();
+  renderMenuChrome();
   checkBrowserSupport();
   loadInfo().then(renderServerShare);
   connectLobby();
+  applyCurrentTheme();
 }
 
 // ---------- room: connection ----------
 function connectRoom() {
-  if (view !== 'room' || leaveRequested || replaced || roomGone) return;
+  if (!inRoom || leaveRequested || replaced || roomGone) return;
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
   let sock;
@@ -309,14 +549,14 @@ function connectRoom() {
   sock.onclose = () => {
     if (sock !== ws) return;
     ws = null;
-    if (view !== 'room' || leaveRequested || replaced || roomGone) return;
+    if (!inRoom || leaveRequested || replaced || roomGone) return;
     MRAudio.handleStreamStop();
     scheduleReconnect();
   };
   sock.onerror = () => {};
 }
 function scheduleReconnect() {
-  if (reconnectTimer || view !== 'room' || leaveRequested || replaced || roomGone) return;
+  if (reconnectTimer || !inRoom || leaveRequested || replaced || roomGone) return;
   wsRetries++;
   if (wsRetries > 12) {
     $('subtitle').textContent = 'Connection lost.';
@@ -331,6 +571,7 @@ function handleRoomMessage(msg) {
   switch (msg.type) {
     case 'welcome':
       if (msg.session) { session = msg.session; safeStoreSet(SESSION_KEY, session); }
+      if (msg.name) safeStoreSet(NAME_KEY, msg.name);
       $('subtitle').textContent = 'Connected';
       applyState(msg.snapshot);
       restoreOwned();
@@ -436,6 +677,8 @@ function stateSignature(s) {
       mode: s.playback.mode, status: s.playback.status, currentTrackId: s.playback.currentTrackId,
       duration: s.playback.duration, streamReady: s.playback.streamReady,
       wasPlayingBeforePc: s.playback.wasPlayingBeforePc,
+      shuffle: s.playback.shuffle, repeat: s.playback.repeat,
+      pcId: s.pcStream?.streamerSessionId,
     },
     pcStream: s.pcStream, requests: s.requests, emptySince: s.emptySince,
   });
@@ -455,6 +698,10 @@ function applyState(s) {
   serverOffset = Date.now() - (Number(s.serverNow) || Date.now());
   stateReceivedAt = performance.now();
   if (s.room?.id) roomId = s.room.id;
+  if (s.you?.name && s.you.name !== getName()) {
+    safeStoreSet(NAME_KEY, s.you.name);
+    $('my-name').value = s.you.name;
+  }
   const adminNow = !!s.you?.isAdmin;
   if (adminNow !== isAdmin) {
     isAdmin = adminNow;
@@ -485,8 +732,122 @@ function showArt(art) {
   const ok = typeof art === 'string' && art.startsWith('data:image/');
   $('art').hidden = !ok;
   $('art-fallback').hidden = ok;
-  if (ok) $('art').src = art;
+  if (ok) { if ($('art').getAttribute('src') !== art) $('art').src = art; }
   else $('art').removeAttribute('src');
+}
+
+// ---------- cover-art driven background ----------
+function rgbMix(a, b, t) {
+  return {
+    r: Math.round(a.r + (b.r - a.r) * t),
+    g: Math.round(a.g + (b.g - a.g) * t),
+    b: Math.round(a.b + (b.b - a.b) * t),
+  };
+}
+function rgbString(c, alpha = 1) {
+  return alpha >= 1 ? `rgb(${c.r}, ${c.g}, ${c.b})` : `rgba(${c.r}, ${c.g}, ${c.b}, ${alpha})`;
+}
+function makePalette(dominant, secondary, accent) {
+  const dark = { r: 9, g: 8, b: 17 };
+  return {
+    dominant, secondary, accent,
+    base: rgbMix(dominant, dark, 0.88),
+    baseTop: rgbMix(dominant, { r: 30, g: 20, b: 56 }, 0.86),
+    artGlow: rgbString(accent, 0.42),
+  };
+}
+const DEFAULT_PALETTE = makePalette({ r: 255, g: 110, b: 150 }, { r: 140, g: 80, b: 220 }, { r: 255, g: 150, b: 100 });
+const paletteCache = new Map();
+function paletteBackground(p, soft) {
+  const k = soft ? 0.65 : 1;
+  return [
+    `radial-gradient(58% 70% at 20% 48%, ${rgbString(p.accent, 0.26 * k)}, transparent 64%)`,
+    `radial-gradient(52% 60% at 78% 14%, ${rgbString(p.secondary, 0.24 * k)}, transparent 66%)`,
+    `radial-gradient(46% 55% at 60% 95%, ${rgbString(p.dominant, 0.15 * k)}, transparent 70%)`,
+    `linear-gradient(155deg, ${rgbString(p.baseTop)} 0%, ${rgbString(p.base)} 48%, #08070f 100%)`,
+  ].join(', ');
+}
+function applyTheme(palette = DEFAULT_PALETTE) {
+  currentPalette = palette;
+  const soft = view !== 'room';
+  const a = $('bg-a');
+  const b = $('bg-b');
+  const next = activeBgLayer === 0 ? b : a;
+  const prev = activeBgLayer === 0 ? a : b;
+  next.style.background = paletteBackground(palette, soft);
+  next.classList.add('on');
+  prev.classList.remove('on');
+  activeBgLayer = activeBgLayer === 0 ? 1 : 0;
+  document.documentElement.style.setProperty('--art-glow', palette.artGlow);
+}
+function applyCurrentTheme() {
+  applyTheme(currentPalette || DEFAULT_PALETTE);
+}
+function extractPaletteFromImage(src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 36;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const bins = new Map();
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] < 180) continue;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const max = Math.max(r, g, b) / 255;
+          const min = Math.min(r, g, b) / 255;
+          const l = (max + min) / 2;
+          if (l < 0.07 || l > 0.94) continue;
+          const d = max - min;
+          if (d < 0.04) continue;
+          const s = d / (1 - Math.abs(2 * l - 1));
+          if (s < 0.1) continue;
+          const rr = r / 255, gg = g / 255, bb = b / 255;
+          let h;
+          if (max === rr) h = ((gg - bb) / d) % 6;
+          else if (max === gg) h = (bb - rr) / d + 2;
+          else h = (rr - gg) / d + 4;
+          h = (h * 60 + 360) % 360;
+          const bin = Math.floor(h / 30) % 12;
+          const w = s * (1 - Math.abs(l - 0.55) * 1.3) + 0.03;
+          const cur = bins.get(bin) || { w: 0, r: 0, g: 0, b: 0, sat: 0 };
+          cur.w += w; cur.r += r * w; cur.g += g * w; cur.b += b * w; cur.sat += s * w;
+          bins.set(bin, cur);
+        }
+        const list = [...bins.values()].map((c) => ({
+          w: c.w,
+          sat: c.sat / c.w,
+          color: { r: Math.round(c.r / c.w), g: Math.round(c.g / c.w), b: Math.round(c.b / c.w) },
+        })).sort((x, y) => y.w - x.w);
+        if (!list.length) { resolve(null); return; }
+        const dominant = list[0].color;
+        const secondary = list[1]?.color || dominant;
+        const accent = [...list].sort((x, y) => y.sat - x.sat)[0].color;
+        resolve(makePalette(dominant, secondary, accent));
+      } catch { resolve(null); }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+function applyTrackPalette(track) {
+  const key = track && track.cover ? track.id : 'default';
+  if (key === paletteKey) { applyCurrentTheme(); return; }
+  paletteKey = key;
+  const token = ++paletteToken;
+  if (!track || !track.cover) { applyTheme(DEFAULT_PALETTE); return; }
+  if (paletteCache.has(key)) { applyTheme(paletteCache.get(key) || DEFAULT_PALETTE); return; }
+  applyTheme(currentPalette || DEFAULT_PALETTE);
+  extractPaletteFromImage(track.cover).then((palette) => {
+    paletteCache.set(key, palette || DEFAULT_PALETTE);
+    if (token !== paletteToken || paletteKey !== key) return;
+    applyTheme(palette || DEFAULT_PALETTE);
+  }).catch(() => {});
 }
 
 function renderShare() {
@@ -515,43 +876,186 @@ function renderAdminLink() {
   $('admin-link-note').textContent = `Keep it private: anyone who opens this link becomes the host. ${adminLink.length > 130 ? 'Use the copy button to share it with yourself on another browser.' : adminLink}`;
 }
 
+async function promptRenameSelf() {
+  if (!state) return;
+  const cur = state.you?.name || getName();
+  const next = await showPromptModal({ title: 'Change your name', label: 'Your name', value: cur, saveLabel: 'Save name' });
+  if (!next || next === cur) return;
+  send({ type: 'rename-self', name: next });
+}
+async function promptRenameRoom() {
+  if (!isAdmin || !state) return;
+  const cur = state.room.name;
+  const next = await showPromptModal({ title: 'Rename the room', label: 'Room name', value: cur, saveLabel: 'Save name' });
+  if (!next || next === cur) return;
+  send({ type: 'rename-room', name: next });
+}
 function renderUsers(s) {
   $('users-title').textContent = `In the room (${s.users.length})`;
-  $('users').replaceChildren(...s.users.map((u) => el('li', {
-    className: u.you ? 'you' : '',
-    textContent: [u.name, u.isAdmin ? '(host)' : '', u.you ? '(you)' : '', u.streamingPc ? '(sharing PC)' : ''].filter(Boolean).join(' '),
-  })));
+  $('users').replaceChildren(...s.users.map((u) => {
+    const inner = [
+      el('span', { className: 'avatar', 'aria-hidden': 'true', textContent: initial(u.name) }),
+      el('span', { className: 'u-name', textContent: u.name }),
+    ];
+    if (u.isAdmin) {
+      inner.push(el('span', { className: 'u-tag', 'aria-hidden': 'true', textContent: 'Host' }));
+      inner.push(el('span', { className: 'sr-only', textContent: '(host)' }));
+    }
+    if (u.you) {
+      inner.push(el('span', { className: 'sr-only', textContent: '(you)' }));
+      inner.push(icon('edit', 'pencil'));
+    }
+    if (u.streamingPc) {
+      inner.push(el('span', { className: 'u-tag', 'aria-hidden': 'true', textContent: 'Sharing PC' }));
+      inner.push(el('span', { className: 'sr-only', textContent: '(sharing PC)' }));
+    }
+    const cls = `user-chip ${u.you ? 'you' : ''}`.trim();
+    const node = u.you
+      ? el('button', {
+        type: 'button', className: cls, title: 'Change your name',
+        onclick: promptRenameSelf,
+      }, ...inner)
+      : el('span', { className: cls }, ...inner);
+    return el('li', {}, node);
+  }));
 }
 
+function clearQueueSearch() {
+  queueQuery = '';
+  $('queue-search').value = '';
+  if (state) renderQueue(state);
+  try { $('queue-search').focus(); } catch { /* ignore */ }
+}
+function renderQueueTools(s) {
+  const mine = ownedTracks(s);
+  const showHost = isAdmin;
+  $('host-tools').hidden = !(showHost || mine.length > 0);
+  const clearWrap = $('clear-menu-btn').closest('.menu-wrap');
+  clearWrap.hidden = !showHost;
+  if (!showHost) { $('clear-menu').hidden = true; $('clear-menu-btn').setAttribute('aria-expanded', 'false'); }
+  $('remove-mine-btn').hidden = mine.length === 0;
+  $('remove-mine-btn').title = `Remove ${mine.length} of your ${mine.length === 1 ? 'song' : 'songs'} from the room`;
+}
 function renderQueue(s) {
   const curId = s.playback?.currentTrackId;
   $('queue-title').textContent = s.playback.mode === 'pcsound'
     ? 'Playlist paused'
     : (s.playback.status === 'paused' ? 'Queue (paused)' : 'Queue');
-  $('queue').replaceChildren(...s.playlist.map((t) => {
+  const q = queueQuery.trim().toLowerCase();
+  const all = s.playlist;
+  const shown = q ? all.filter((t) => [t.title, t.artist, t.album, t.ownerName].some((v) => String(v || '').toLowerCase().includes(q))) : all;
+  const totalDur = all.reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
+  const durText = totalDur > 0
+    ? ` · ${totalDur >= 3600 ? `${Math.floor(totalDur / 3600)}h ${Math.round((totalDur % 3600) / 60)}m` : `${Math.round(totalDur / 60)} min`}`
+    : '';
+  $('queue-count').textContent = q
+    ? `${shown.length} of ${all.length} ${all.length === 1 ? 'song' : 'songs'}`
+    : `${all.length} ${all.length === 1 ? 'song' : 'songs'}${durText}`;
+  $('queue-search-clear').hidden = !q;
+
+  $('queue').replaceChildren(...shown.map((t) => {
+    const isCurrent = t.id === curId;
+    const fullIdx = all.findIndex((x) => x.id === t.id);
     const li = el('li', {
-      className: [t.id === curId ? 'current' : '', t.available ? '' : 'unavailable', t.mine ? 'you-own' : ''].filter(Boolean).join(' '),
+      className: ['qrow', isCurrent ? 'current' : '', t.available ? '' : 'unavailable', t.mine ? 'you-own' : ''].filter(Boolean).join(' '),
+      'data-id': t.id,
     });
+    if (isAdmin && !q) {
+      li.draggable = true;
+      li.addEventListener('dragstart', (e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', t.id);
+        li.classList.add('dragging');
+      });
+      li.addEventListener('dragend', () => li.classList.remove('dragging'));
+      li.addEventListener('dragover', (e) => { e.preventDefault(); li.classList.add('drag-over'); });
+      li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
+      li.addEventListener('drop', (e) => {
+        e.preventDefault();
+        li.classList.remove('drag-over');
+        const dragId = e.dataTransfer.getData('text/plain');
+        if (!dragId || dragId === t.id) return;
+        const from = state.playlist.findIndex((x) => x.id === dragId);
+        const to = state.playlist.findIndex((x) => x.id === t.id);
+        if (from >= 0 && to >= 0 && from !== to) send({ type: 'move-track', id: dragId, toIndex: to });
+      });
+    }
+    const cover = el('div', { className: 'qcover', 'aria-hidden': 'true' });
+    if (t.cover) cover.append(el('img', { src: t.cover, alt: '' }));
+    li.append(cover);
+
+    const main = el('div', { className: 'qmain' });
+    const titleRow = el('div', { className: 'qtitle' });
     const tip = `${t.title}${t.artist ? ` — ${t.artist}` : ''} · added by ${t.ownerName}${t.available ? '' : ' · unavailable: the owner is away or has not restored the file'}`;
     if (isAdmin) {
-      li.append(el('button', {
-        className: 'label', textContent: t.title, title: tip, disabled: !t.available,
+      titleRow.append(el('button', {
+        type: 'button', className: 'label', textContent: t.title, title: tip, disabled: !t.available,
         onclick: () => send({ type: 'play-track', id: t.id }),
       }));
     } else {
-      li.append(el('span', { className: 'label', textContent: t.title, title: tip }));
+      titleRow.append(el('span', { className: 'label', textContent: t.title, title: tip }));
     }
-    const meta = [t.duration ? clock(t.duration) : '', t.mine ? 'yours' : t.ownerName].filter(Boolean).join(' · ');
-    li.append(el('span', { className: 'meta', textContent: meta }));
+    if (!t.available) titleRow.append(el('span', { className: 'unavail', textContent: 'Unavailable' }));
+    main.append(titleRow);
+    const sub = [t.artist || '', `Added by ${t.ownerName}${t.mine ? ' (you)' : ''}`].filter(Boolean).join(' · ');
+    main.append(el('div', { className: 'qsub', textContent: sub, title: sub }));
+    li.append(main);
+
+    const meta = el('div', { className: 'qmeta' });
+    if (isCurrent && s.playback.mode === 'playlist' && s.playback.status === 'playing') {
+      const bars = el('span', { className: 'playing-bars', 'aria-hidden': 'true' });
+      bars.append(el('b'), el('b'), el('b'));
+      meta.append(bars);
+    }
+    if (t.duration) meta.append(el('span', { textContent: clock(t.duration) }));
+    li.append(meta);
+
+    const actions = el('div', { className: 'row-actions' });
+    if (isAdmin) {
+      actions.append(
+        el('button', {
+          type: 'button', title: 'Move up', ariaLabel: `Move ${t.title} up`, disabled: fullIdx <= 0 || !!q,
+          onclick: () => send({ type: 'move-track', id: t.id, toIndex: fullIdx - 1 }),
+        }, icon('up')),
+        el('button', {
+          type: 'button', title: 'Move down', ariaLabel: `Move ${t.title} down`, disabled: fullIdx >= all.length - 1 || !!q,
+          onclick: () => send({ type: 'move-track', id: t.id, toIndex: fullIdx + 1 }),
+        }, icon('down')),
+      );
+    }
     if (t.canRemove) {
-      li.append(el('button', {
-        textContent: '✕', ariaLabel: `Remove ${t.title}`, title: `Remove ${t.title}`,
+      actions.append(el('button', {
+        type: 'button', title: `Remove ${t.title}`, ariaLabel: `Remove ${t.title}`,
         onclick: () => send({ type: 'remove-track', id: t.id }),
-      }));
+      }, icon('trash')));
     }
+    if (actions.childElementCount) li.append(actions);
     return li;
   }));
-  $('queue-empty').hidden = s.playlist.length > 0;
+
+  const empty = $('queue-empty');
+  if (!shown.length) {
+    empty.hidden = false;
+    if (q && all.length) {
+      empty.replaceChildren(
+        document.createTextNode(`No songs match "${queueQuery.trim()}". `),
+        el('button', { type: 'button', className: 'clear-search-link', textContent: 'Clear search', onclick: clearQueueSearch }),
+      );
+    } else {
+      empty.textContent = 'Nothing in the playlist yet.';
+    }
+  } else {
+    empty.hidden = true;
+    empty.replaceChildren();
+  }
+  if (isAdmin) {
+    const unavailable = all.filter((t) => !t.available).length;
+    $('clear-unavailable-count').textContent = unavailable ? String(unavailable) : '';
+    $('clear-unavailable').disabled = unavailable === 0;
+    $('clear-playlist').disabled = all.length === 0;
+  }
+  renderQueueTools(s);
+  if (inRoom && view === 'lobby') renderActiveRoom();
 }
 
 function renderSuggestions(s) {
@@ -561,9 +1065,9 @@ function renderSuggestions(s) {
   $('pending').replaceChildren(...s.suggestions.map((t) => {
     const li = el('li', { className: t.available ? '' : 'unavailable' });
     li.append(el('span', { className: 'label', textContent: `${t.title} · ${t.ownerName}`, title: t.title }));
-    li.append(el('button', { textContent: 'Add', onclick: () => send({ type: 'approve-suggestion', id: t.id }) }));
+    li.append(el('button', { type: 'button', textContent: 'Add', onclick: () => send({ type: 'approve-suggestion', id: t.id }) }));
     li.append(el('button', {
-      textContent: '✕', ariaLabel: `Decline ${t.title}`, title: `Decline ${t.title}`,
+      type: 'button', textContent: 'Decline', ariaLabel: `Decline ${t.title}`, title: `Decline ${t.title}`,
       onclick: () => send({ type: 'decline-suggestion', id: t.id }),
     }));
     return li;
@@ -584,14 +1088,14 @@ function renderRequestBox(s) {
     text = r.kind === 'pcsound'
       ? 'Approving switches the room from the playlist to their PC sound.'
       : 'If you accept, they can take over when they start sharing. Your stream keeps playing until then.';
-    actions.push(el('button', { className: 'primary small-btn', textContent: 'Accept', onclick: () => send({ type: 'respond-request', id: r.id, accept: true }) }));
-    actions.push(el('button', { className: 'small-btn', textContent: 'Decline', onclick: () => send({ type: 'respond-request', id: r.id, accept: false }) }));
+    actions.push(el('button', { type: 'button', className: 'btn sm primary', textContent: 'Accept', onclick: () => send({ type: 'respond-request', id: r.id, accept: true }) }));
+    actions.push(el('button', { type: 'button', className: 'btn sm', textContent: 'Decline', onclick: () => send({ type: 'respond-request', id: r.id, accept: false }) }));
   } else {
     title = `Waiting for ${r.targetName}…`;
     text = r.kind === 'pcsound'
       ? 'The host needs to approve your PC sound.'
       : 'They can accept your handover request within 5 minutes.';
-    actions.push(el('button', { className: 'small-btn', textContent: 'Cancel request', onclick: () => send({ type: 'cancel-request', id: r.id }) }));
+    actions.push(el('button', { type: 'button', className: 'btn sm', textContent: 'Cancel request', onclick: () => send({ type: 'cancel-request', id: r.id }) }));
   }
   const cd = el('span', { className: 'muted small countdown' });
   cd.dataset.expires = String(r.expiresAt);
@@ -636,7 +1140,10 @@ function renderAddBox(s) {
 
 function renderHostSettings(s) {
   const canClaim = !isAdmin && !!s.you?.adminClaimable;
-  $('host-settings').hidden = !(isAdmin || canClaim);
+  const canSettings = isAdmin || canClaim;
+  $('settings-toggle').hidden = !canSettings;
+  $('settings-toggle').setAttribute('aria-expanded', String(canSettings && settingsOpen));
+  $('host-settings').hidden = !(canSettings && settingsOpen);
   $('mode').closest('label').hidden = !isAdmin;
   $('mode').disabled = !isAdmin;
   $('mode').value = s.room.mode;
@@ -647,16 +1154,24 @@ function renderHostSettings(s) {
 
 function renderState(s) {
   $('title-room').textContent = s.room.name;
+  $('edit-room').hidden = !isAdmin;
   document.title = `${s.room.name} · Music Room`;
   if ($('subtitle').textContent !== 'Connected') $('subtitle').textContent = 'Connected';
+  const host = s.users.find((u) => u.isAdmin)?.name;
+  const summary = [`${s.users.length} ${s.users.length === 1 ? 'listener' : 'listeners'}`];
+  if (host) summary.push(`Host: ${host}`);
+  $('room-summary').textContent = summary.join(' · ');
 
   const pc = s.playback.mode === 'pcsound';
+  const playing = s.playback.status === 'playing';
   $('now').classList.toggle('pc', pc);
   $('stage').classList.toggle('pc', pc);
+  $('stage').classList.toggle('playing', !pc && playing);
   const current = s.playlist.find((t) => t.id === s.playback.currentTrackId) || null;
   if (pc) {
     $('live-label').hidden = false;
     $('live-label').textContent = 'PC sound live';
+    $('now-state').textContent = '';
     const name = s.pcStream?.streamerName || 'someone';
     $('track').textContent = `Live from ${name}'s PC`;
     const iAmStreaming = s.pcStream?.streamerSessionId === session;
@@ -671,27 +1186,54 @@ function renderState(s) {
       $('track').textContent = current.title || 'Untitled';
       $('artist').textContent = current.artist || '';
       $('owner').textContent = `Added by ${current.ownerName}${current.mine ? ' (you)' : ''}${current.available ? '' : ' · unavailable right now'}`;
+      $('now-state').textContent = playing ? 'Now playing' : (s.playback.status === 'paused' ? 'Paused' : '');
       showArt(current.cover);
     } else {
       $('track').textContent = 'Nothing playing yet';
       $('artist').textContent = '';
       $('owner').textContent = '';
+      $('now-state').textContent = '';
       showArt(null);
     }
   }
+  applyTrackPalette(pc ? null : current);
 
   $('transport').hidden = !(isAdmin && !pc);
-  $('play').textContent = s.playback.status === 'playing' ? 'Pause' : 'Play';
+  const playBtn = $('play');
+  const playLabel = playing ? 'Pause' : 'Play';
+  if (playBtn.dataset.label !== playLabel) {
+    playBtn.dataset.label = playLabel;
+    playBtn.replaceChildren(icon(playing ? 'pause' : 'play'), document.createTextNode(playLabel));
+    playBtn.title = playLabel;
+    playBtn.setAttribute('aria-label', playLabel);
+  }
   const seek = $('seek');
   seek.disabled = !(isAdmin && !pc && current && current.available);
-  $('seek').closest('#timeline').classList.toggle('pc', pc);
+  seek.closest('#timeline').classList.toggle('pc', pc);
   $('total').textContent = clock(s.playback.duration || current?.duration || 0);
+
+  const shuffleOn = !!s.playback.shuffle;
+  $('shuffle').classList.toggle('on', shuffleOn);
+  $('shuffle').setAttribute('aria-pressed', String(shuffleOn));
+  $('shuffle').title = shuffleOn ? 'Shuffle: on' : 'Shuffle: off';
+  const repeat = s.playback.repeat || 'off';
+  const repeatLabel = repeat === 'all' ? 'all songs' : repeat === 'one' ? 'one song' : 'off';
+  $('repeat').classList.toggle('on', repeat !== 'off');
+  $('repeat').setAttribute('aria-pressed', String(repeat !== 'off'));
+  $('repeat').title = `Repeat: ${repeatLabel}`;
+  $('repeat').setAttribute('aria-label', `Repeat: ${repeatLabel}`);
+  $('repeat-badge').textContent = repeat === 'all' ? 'All' : repeat === 'one' ? '1' : '';
+  const flags = [];
+  if (shuffleOn) flags.push('Shuffle on');
+  if (repeat === 'all') flags.push('Repeat all');
+  else if (repeat === 'one') flags.push('Repeat one');
+  $('playback-flags').replaceChildren(...flags.map((text) => el('span', { className: 'flag on', textContent: text })));
 
   const myStreaming = pc && s.pcStream?.streamerSessionId === session;
   const canCapture = MRAudio.canCapture() && secure();
   $('pc-btn').hidden = myStreaming;
   $('pc-btn').disabled = !canCapture;
-  $('pc-btn').textContent = pc ? 'Ask to take over PC sound' : 'Share PC sound';
+  $('pc-btn-label').textContent = pc ? 'Ask to take over PC sound' : 'Share PC sound';
   $('pc-btn').title = canCapture ? '' : 'This browser cannot capture PC sound (use Chrome or Edge on a computer over https).';
   $('stop-pc-btn').hidden = !myStreaming;
   $('cut-pc-btn').hidden = !(isAdmin && pc && !myStreaming);
@@ -707,6 +1249,10 @@ function renderState(s) {
   updateSoundBanner();
   updateTimeline();
   updateCountdowns();
+  if (view === 'lobby' && inRoom) {
+    renderMenuChrome();
+    applyCurrentTheme();
+  }
 }
 
 // ---------- restore / handles ----------
@@ -1155,8 +1701,7 @@ const BARS_FPS_MIN_MS = 1000 / BARS_FPS - 1;
 function barsShouldRun() {
   if (view !== 'room' || !state || document.hidden) return false;
   if (!MRAudio.isUnlocked()) return false;
-  if (state.playback.mode === 'pcsound') return !!state.pcStream;
-  return state.playback.status === 'playing';
+  return state.playback.mode === 'pcsound' && !!state.pcStream;
 }
 function clearBars() {
   const canvas = $('bars');
@@ -1234,7 +1779,6 @@ function updateTimeline() {
   if (!seeking && total > 0 && p.mode === 'playlist') {
     $('seek').value = String(Math.round(Math.min(1, pos / total) * 1000));
   }
-  $('play').textContent = p.status === 'playing' ? 'Pause' : 'Play';
 }
 function updateCountdowns() {
   const nodes = document.querySelectorAll('.countdown');
@@ -1256,14 +1800,52 @@ function tick() {
 }
 
 // ---------- room setup & events ----------
+function hideSharePopover() {
+  $('share-popover').hidden = true;
+  $('share-btn').setAttribute('aria-expanded', 'false');
+}
+function closeClearMenu() {
+  $('clear-menu').hidden = true;
+  $('clear-menu-btn').setAttribute('aria-expanded', 'false');
+}
 let roomEventsBound = false;
 function bindRoomEvents() {
   if (roomEventsBound) return;
   roomEventsBound = true;
   $('leave').onclick = leaveRoom;
+  $('menu-btn').onclick = openMenu;
+  $('return-room-btn').onclick = returnToRoom;
+  $('edit-room').onclick = promptRenameRoom;
+  $('share-btn').onclick = (e) => {
+    e.stopPropagation();
+    const pop = $('share-popover');
+    const open = pop.hidden;
+    pop.hidden = !open;
+    $('share-btn').setAttribute('aria-expanded', String(open));
+    if (open) { renderShare(); }
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('share-popover').hidden && !e.target.closest('#share-popover') && !e.target.closest('#share-btn')) hideSharePopover();
+    if (!$('clear-menu').hidden && !e.target.closest('.menu-wrap')) closeClearMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    hideSharePopover();
+    closeClearMenu();
+  });
   $('play').onclick = () => {
     if (!state || !isAdmin) return;
     send({ type: state.playback.status === 'playing' ? 'pause' : 'play' });
+  };
+  $('shuffle').onclick = () => {
+    if (!state || !isAdmin) return;
+    send({ type: 'set-shuffle', enabled: !state.playback.shuffle });
+  };
+  $('repeat').onclick = () => {
+    if (!state || !isAdmin) return;
+    const cur = state.playback.repeat || 'off';
+    const next = cur === 'off' ? 'all' : cur === 'all' ? 'one' : 'off';
+    send({ type: 'set-repeat', mode: next });
   };
   $('next').onclick = () => send({ type: 'next' });
   $('prev').onclick = () => send({ type: 'prev' });
@@ -1277,12 +1859,64 @@ function bindRoomEvents() {
     await handleInputFiles(files);
   };
   $('restore-btn').onclick = restoreWithPermission;
+  $('settings-toggle').onclick = () => {
+    settingsOpen = !settingsOpen;
+    if (state) renderHostSettings(state);
+  };
   $('mode').onchange = () => send({ type: 'set-mode', mode: $('mode').value });
   $('claim-admin').onclick = () => send({ type: 'claim-admin' });
   $('copy-admin-link').onclick = async () => {
     if (!adminLink) return;
     const ok = await copyText(adminLink);
     toast(ok ? 'Host recovery link copied.' : adminLink);
+  };
+  $('queue-search').addEventListener('input', () => {
+    queueQuery = $('queue-search').value || '';
+    if (state) renderQueue(state);
+  });
+  $('queue-search-clear').onclick = clearQueueSearch;
+  $('clear-menu-btn').onclick = (e) => {
+    e.stopPropagation();
+    const menu = $('clear-menu');
+    const open = menu.hidden;
+    menu.hidden = !open;
+    $('clear-menu-btn').setAttribute('aria-expanded', String(open));
+  };
+  $('clear-unavailable').onclick = async () => {
+    closeClearMenu();
+    if (!state || !isAdmin) return;
+    const n = state.playlist.filter((t) => !t.available).length;
+    if (!n) return;
+    const ok = await confirmModal({
+      title: 'Clear unavailable songs?',
+      body: [`Remove ${n} unavailable ${n === 1 ? 'song' : 'songs'} from the playlist? Their owners will have to add the files again when they return.`],
+      confirmLabel: 'Clear unavailable',
+    });
+    if (ok) send({ type: 'clear-unavailable' });
+  };
+  $('clear-playlist').onclick = async () => {
+    closeClearMenu();
+    if (!state || !isAdmin) return;
+    const n = state.playlist.length;
+    if (!n) return;
+    const ok = await confirmModal({
+      title: 'Clear the playlist?',
+      body: [`This removes all ${n} ${n === 1 ? 'song' : 'songs'} for everyone and stops playback. Owners keep their files on their own devices, but you'll need to add songs again.`],
+      confirmLabel: 'Clear playlist',
+    });
+    if (ok) send({ type: 'clear-playlist' });
+  };
+  $('remove-mine-btn').onclick = async () => {
+    if (!state) return;
+    const mine = ownedTracks(state);
+    if (!mine.length) return;
+    const n = mine.length;
+    const ok = await confirmModal({
+      title: 'Remove your songs?',
+      body: [`Remove ${n === 1 ? 'your song' : `${n} of your songs`} from the room? The ${n === 1 ? 'file stays' : 'files stay'} on this device, and you can add ${n === 1 ? 'it' : 'them'} again.`],
+      confirmLabel: n === 1 ? 'Remove song' : 'Remove my songs',
+    });
+    if (ok) send({ type: 'remove-my-tracks' });
   };
   $('volume').oninput = () => {
     const v = Number($('volume').value) / 100;
@@ -1304,7 +1938,7 @@ function bindRoomEvents() {
   });
   window.addEventListener('pointerup', () => { seeking = false; });
   window.addEventListener('beforeunload', (e) => {
-    if (allowUnload || view !== 'room' || !state) return;
+    if (allowUnload || !inRoom || !state) return;
     const unsaved = ownedTracks(state).some((t) => myFiles.has(t.id) && !savedHandleIds.has(t.id));
     if (unsaved) { e.preventDefault(); e.returnValue = ''; }
   });
@@ -1312,25 +1946,34 @@ function bindRoomEvents() {
 function doLeaveRoom() {
   allowUnload = true;
   leaveRequested = true;
+  inRoom = false;
   MRAudio.stopEverything();
+  closeLobbySocket();
   try { ws?.close(); } catch { /* ignore */ }
   location.href = '/';
 }
 function leaveRoom() {
   const unsaved = state ? ownedTracks(state).filter((t) => myFiles.has(t.id) && !savedHandleIds.has(t.id)) : [];
-  if (!unsaved.length) { doLeaveRoom(); return; }
-  const body = handleCapable()
-    ? [`${unsaved.length === 1 ? 'Your song' : `${unsaved.length} of your songs`} will stop being available when you leave.`, 'You can come back within 30 minutes and restore the files.']
-    : [`${unsaved.length === 1 ? 'Your song' : `${unsaved.length} of your songs`} will stop being available when you leave, and this browser can't restore local files afterwards.`, 'Use Chrome or Edge if you want your songs to survive leaving and coming back, or add the files again when you return.'];
+  const roomName = state?.room?.name || 'this room';
+  let body;
+  if (unsaved.length) {
+    body = handleCapable()
+      ? [`Leaving ${roomName} stops ${unsaved.length === 1 ? 'your song' : `${unsaved.length} of your songs`} from being available.`, 'You can come back within 30 minutes and restore the files.']
+      : [`Leaving ${roomName} stops ${unsaved.length === 1 ? 'your song' : `${unsaved.length} of your songs`} from being available, and this browser can't restore local files afterwards.`, 'Use Chrome or Edge if you want your songs to survive leaving and coming back, or add the files again when you return.'];
+  } else {
+    body = [`You will leave ${roomName}. Your songs will stop being available while you are away; you can return within 30 minutes.`];
+  }
   showModal({
     title: 'Leave the room?',
     body,
+    dismissable: true,
     actions: [{ label: 'Leave', value: 'leave', primary: true, danger: true }, { label: 'Stay', value: 'stay' }],
   }).then((choice) => { if (choice === 'leave') doLeaveRoom(); });
 }
 
 async function enterRoom(id) {
   view = 'room';
+  inRoom = true;
   roomId = id;
   leaveRequested = false;
   replaced = false;
@@ -1340,14 +1983,26 @@ async function enterRoom(id) {
   lastRenderSignature = '';
   isAdmin = false;
   adminLink = '';
+  queueQuery = '';
+  settingsOpen = false;
   myFiles = new Map();
   myHandles = new Map();
   savedHandleIds = new Set();
   pendingRestoreIds = new Set();
+  closeLobbySocket();
   $('start').hidden = true;
   $('stage').hidden = false;
   $('sound-banner').hidden = false;
   $('subtitle').textContent = 'Connecting…';
+  $('share-popover').hidden = true;
+  $('share-btn').setAttribute('aria-expanded', 'false');
+  $('clear-menu').hidden = true;
+  $('clear-menu-btn').setAttribute('aria-expanded', 'false');
+  $('queue-search').value = '';
+  $('edit-room').hidden = true;
+  paletteKey = '';
+  paletteToken++;
+  applyTheme(DEFAULT_PALETTE);
 
   const query = new URLSearchParams(location.search);
   if (query.has('admin')) {
@@ -1403,19 +2058,47 @@ async function boot() {
   if (savedName) $('my-name').value = savedName;
   $('my-name').addEventListener('input', () => safeStoreSet(NAME_KEY, $('my-name').value.trim() || 'Guest'));
 
-  $('create').onclick = () => {
-    if (!ws || ws.readyState !== 1) { toast('Not connected yet. Try again in a moment.'); return; }
+  $('create').onclick = async () => {
     const roomName = $('room-name').value.trim() || 'Music Room';
     const name = $('my-name').value.trim() || 'Guest';
+    if (inRoom) {
+      const ok = await confirmModal({
+        title: `Leave ${state?.room?.name || 'this room'}?`,
+        body: [`Creating "${roomName}" will leave your current room. Your songs will stop being available while you are away.`],
+        confirmLabel: 'Leave and create',
+      });
+      if (!ok) return;
+      allowUnload = true;
+    }
+    const sock = lobbyWs;
+    if (!sock || sock.readyState !== 1) {
+      toast('Not connected yet. Try again in a moment.');
+      allowUnload = false;
+      return;
+    }
     safeStoreSet(NAME_KEY, name);
     $('create').disabled = true;
-    if (!send({ type: 'create-room', name, roomName, session })) $('create').disabled = false;
+    try {
+      sock.send(JSON.stringify({ type: 'create-room', name, roomName, session }));
+    } catch {
+      $('create').disabled = false;
+      if (inRoom) allowUnload = false;
+    }
   };
-  $('manual').onsubmit = (e) => {
+  $('manual').onsubmit = async (e) => {
     e.preventDefault();
     const url = addressToUrl($('address').value);
-    if (url) location.href = url; else toast('Type an address like 192.168.1.20 or 192.168.1.20:41235');
+    if (url) await openAddressTarget(url);
+    else toast('Type an address like 192.168.1.20 or 192.168.1.20:41235');
   };
+  window.addEventListener('popstate', () => {
+    if (!inRoom) return;
+    if (/^\/r\//.test(location.pathname)) {
+      if (view !== 'room') showRoomScreen({ push: false });
+    } else if (view !== 'lobby') {
+      showLobbyScreen({ push: false });
+    }
+  });
   document.addEventListener('dragover', (e) => {
     if (view !== 'room') return;
     e.preventDefault();
@@ -1446,12 +2129,16 @@ window.audioStats = audioStats;
 window.__mr = {
   get state() { return state; },
   get view() { return view; },
+  get inRoom() { return inRoom; },
   get roomId() { return roomId; },
   get session() { return session; },
   get admin() { return isAdmin; },
-  get wsReady() { return !!ws && ws.readyState === 1; },
+  get wsReady() { return (!!ws && ws.readyState === 1) || (!!lobbyWs && lobbyWs.readyState === 1); },
+  get roomWsReady() { return !!ws && ws.readyState === 1; },
   send,
   MRAudio,
+  extractPaletteFromImage,
+  applyTheme,
 };
 
 boot();

@@ -1,6 +1,6 @@
 {
   "name": "music-room",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Listen together on your local network in the browser",
   "private": true,
   "homepage": "https://github.com/MahdiOTET/music-room",

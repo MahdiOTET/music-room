@@ -9,54 +9,119 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<svg class="svg-sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.7l6.6-3.4M8.2 13.3l6.6 3.4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></symbol>
+    <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4M19 12H9"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 3.8c1.1 1.6 2.3 2.6 4.3 2.6H21"/><path d="M18 13l3 3-3 3"/><path d="M3 17h3.5c2 0 3.2-1 4.3-2.6M13.9 9.4C15 8 16.2 7 18.1 7H21"/><path d="M18 4l3 3-3 3"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 5v14" stroke-width="2.6"/><path d="M19 5.8v12.4a.8.8 0 0 1-1.25.66L9 12.66a.8.8 0 0 1 0-1.32l8.75-6.2A.8.8 0 0 1 19 5.8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M18 5v14" stroke-width="2.6"/><path d="M5 5.8v12.4a.8.8 0 0 0 1.25.66L15 12.66a.8.8 0 0 0 0-1.32L6.25 5.14A.8.8 0 0 0 5 5.8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.53.85l11.5-7.2a1 1 0 0 0 0-1.7L8.53 3.95A1 1 0 0 0 7 4.8z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor" stroke="none"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M17 2.5l3 3-3 3"/><path d="M4 11V9a3.5 3.5 0 0 1 3.5-3.5H20"/><path d="M7 21.5l-3-3 3-3"/><path d="M20 13v2a3.5 3.5 0 0 1-3.5 3.5H4"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M16 9a4.2 4.2 0 0 1 0 6M18.7 6.4a8 8 0 0 1 0 11.2"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12.5" rx="2.2"/><path d="M8.5 20.5h7M12 17v3.5"/><path d="M9.5 12.5l2-2.5 1.6 2 1.4-1.5 1.5 2"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5h5v2M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 15.5H3L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7M3 12h13a5 5 0 0 1 5 5v2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  </defs>
+</svg>
 
-<main id="start" class="screen">
-  <div class="intro">
-    <h1>Music Room</h1>
-    <p>Listen together on your network. No app to install — everyone joins from a browser.</p>
-  </div>
-  <label class="who">Your name <input id="my-name" maxlength="40" value="Guest" autocomplete="off"></label>
-  <div id="browser-warning" class="warning" hidden></div>
-  <div class="columns">
-    <section class="panel">
-      <h2>Create a room</h2>
-      <label>Room name <input id="room-name" maxlength="40" value="Living Room" autocomplete="off"></label>
-      <button id="create" class="primary">Create room</button>
-      <p class="muted small">You become the host of the new room. A room closes one hour after the last person leaves it.</p>
-    </section>
-    <section class="panel">
-      <h2>Join a room</h2>
-      <ul id="rooms" class="list room-list"></ul>
-      <p id="no-rooms" class="muted">No open rooms yet. Create one, or open the address another person shares.</p>
-      <div id="share-server" class="share-box" hidden>
-        <p class="muted small">Others on this network can open this address:</p>
-        <div id="server-urls" class="row wrap"></div>
-        <img id="server-qr" alt="QR code for this server" hidden>
+<div class="bg-layers" aria-hidden="true"><div id="bg-a" class="bg-layer"></div><div id="bg-b" class="bg-layer on"></div></div>
+
+<main id="start" class="screen lobby" hidden>
+  <header class="lobby-top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Music Room</div>
+    <div id="lobby-room-chip" class="now-chip" hidden></div>
+  </header>
+
+  <div class="lobby-content">
+    <div class="intro">
+      <h1 id="lobby-heading">Find a room, or start your own</h1>
+      <p id="lobby-sub">Listen together on your network. No app to install — everyone joins from a browser.</p>
+    </div>
+
+    <div id="browser-warning" class="warning" hidden></div>
+
+    <section id="active-room-card" class="active-card" hidden>
+      <div id="active-cover" class="active-cover" aria-hidden="true"></div>
+      <div class="active-text">
+        <h2><span id="active-room-name"></span> <span class="in-badge">You're in this room</span></h2>
+        <p id="active-room-meta"></p>
       </div>
-      <form id="manual" class="row">
-        <input id="address" placeholder="Or open another server, e.g. 192.168.1.20:41235" aria-label="Server address" autocomplete="off">
-        <button>Open</button>
-      </form>
+      <button id="return-room-btn" class="btn primary"><svg class="icon"><use href="#i-back"/></svg>Return to room</button>
     </section>
+
+    <div class="columns lobby-columns">
+      <section class="panel create-panel">
+        <h2>Create a room</h2>
+        <label class="field">Your name <input id="my-name" maxlength="40" value="Guest" autocomplete="off"></label>
+        <label class="field">Room name <input id="room-name" maxlength="40" value="Living Room" autocomplete="off"></label>
+        <button id="create" class="btn primary primary-block">Create room</button>
+        <p class="muted small">You become the host of the new room. A room closes one hour after the last person leaves it.</p>
+      </section>
+
+      <section class="panel join-panel">
+        <h2>Open rooms</h2>
+        <p class="lede">Rooms on this network running Music Room</p>
+        <ul id="rooms" class="list room-list"></ul>
+        <p id="no-rooms" class="muted">No open rooms yet. Create one, or open the address another person shares.</p>
+        <div class="join-other">
+          <form id="manual" class="row">
+            <input id="address" placeholder="Or open another server, e.g. 192.168.1.20:41235" aria-label="Server address" autocomplete="off">
+            <button>Open</button>
+          </form>
+          <p id="other-room-note" class="muted small" hidden>Joining or creating another room leaves your current room. You'll be asked first.</p>
+        </div>
+      </section>
+    </div>
+
+    <div id="share-server" class="share-box share-strip" hidden>
+      <div class="share-strip-text">
+        <b>Invite people on this network</b>
+        <span class="muted small">They open this address, accept the certificate warning once, and join any room.</span>
+        <div id="server-urls" class="row wrap"></div>
+      </div>
+      <img id="server-qr" alt="QR code for this server" hidden>
+    </div>
   </div>
 </main>
 
-<main id="stage" class="screen" hidden>
-  <header>
+<main id="stage" class="screen stage-screen" hidden>
+  <header class="topbar">
     <div class="room-head">
-      <h2 id="title-room"></h2>
-      <p id="subtitle" class="muted"></p>
-      <div id="share" class="row"></div>
-      <div id="share-extra" class="row" hidden>
-        <img id="room-qr" alt="QR code for this room" hidden>
+      <div class="title-row">
+        <h1 id="title-room" class="room-title-text"></h1>
+        <button id="edit-room" class="edit-dot" title="Rename room" aria-label="Rename room" hidden><svg class="icon"><use href="#i-edit"/></svg></button>
+      </div>
+      <p class="status"><span class="dot" aria-hidden="true"></span><span id="subtitle">Connecting…</span><span id="room-summary"></span></p>
+      <div id="share-popover" class="share-popover" hidden>
+        <div id="share" class="row wrap"></div>
+        <div id="share-extra" class="row" hidden>
+          <img id="room-qr" alt="QR code for this room" hidden>
+        </div>
       </div>
     </div>
-    <div class="row people">
-      <div id="users-box">
-        <h3 id="users-title">In the room</h3>
-        <ul id="users"></ul>
+    <div class="top-actions">
+      <div class="people">
+        <div id="users-box">
+          <h3 id="users-title">In the room</h3>
+          <ul id="users"></ul>
+        </div>
       </div>
-      <button id="leave">Leave</button>
+      <button id="share-btn" class="btn ghost"><svg class="icon"><use href="#i-share"/></svg>Share</button>
+      <button id="menu-btn" class="btn ghost"><svg class="icon"><use href="#i-menu"/></svg>Menu</button>
+      <button id="leave" class="icon-btn" title="Leave room" aria-label="Leave room"><svg class="icon"><use href="#i-leave"/></svg></button>
     </div>
   </header>
 
@@ -66,38 +131,51 @@
 
   <div class="columns stage-columns">
     <section class="now" id="now">
+      <div class="stage-wrap" id="vinyl-stage" aria-hidden="true">
+        <div class="vinyl" id="vinyl"><span class="vinyl-sheen"></span></div>
+        <div class="cover-frame">
+          <img id="art" alt="" hidden>
+          <div id="art-fallback" aria-hidden="true"></div>
+        </div>
+      </div>
+      <canvas id="bars" aria-hidden="true"></canvas>
+
       <div class="heading">
-        <img id="art" alt="" hidden>
-        <div id="art-fallback" aria-hidden="true"></div>
         <div class="names">
-          <p id="live-label" class="live-label" hidden></p>
+          <div class="now-line">
+            <p id="live-label" class="live-label" hidden></p>
+            <span id="now-state" class="now-state"></span>
+          </div>
           <h1 id="track"></h1>
           <p id="artist" class="muted"></p>
           <p id="owner" class="muted small"></p>
         </div>
       </div>
 
-      <canvas id="bars" aria-hidden="true"></canvas>
-
       <div id="timeline">
         <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in song" disabled>
         <div class="times muted"><span id="elapsed">0:00</span><span id="total">0:00</span></div>
       </div>
 
+      <div id="playback-flags" class="flags" aria-live="polite"></div>
+
       <div class="row controls">
-        <div class="row control-groups">
-          <div id="transport" class="row" hidden>
-            <button id="prev">Previous</button>
-            <button id="play" class="primary">Play</button>
-            <button id="next">Skip</button>
-          </div>
-          <div id="pc-actions" class="row">
-            <button id="pc-btn" class="dashed">Share PC sound</button>
-            <button id="stop-pc-btn" hidden>Stop sharing</button>
-            <button id="cut-pc-btn" class="primary" hidden>Stop PC sound</button>
-          </div>
+        <div id="transport" class="transport" hidden>
+          <button id="shuffle" class="tbtn" title="Shuffle" aria-label="Shuffle" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button>
+          <button id="prev" class="tbtn" title="Previous" aria-label="Previous"><svg class="icon"><use href="#i-prev"/></svg></button>
+          <button id="play" class="tbtn play">Play</button>
+          <button id="next" class="tbtn" title="Skip" aria-label="Skip"><svg class="icon"><use href="#i-next"/></svg></button>
+          <button id="repeat" class="tbtn" title="Repeat: off" aria-label="Repeat: off" aria-pressed="false"><svg class="icon"><use href="#i-repeat"/></svg><span id="repeat-badge" class="repeat-badge" aria-hidden="true"></span></button>
         </div>
-        <label class="volume">Volume <input id="volume" type="range" min="0" max="100" value="100"></label>
+        <div id="pc-actions" class="pc-actions row">
+          <button id="pc-btn" class="btn ghost pc-btn"><svg class="icon"><use href="#i-monitor"/></svg><span id="pc-btn-label">Share PC sound</span></button>
+          <button id="stop-pc-btn" class="btn primary" hidden>Stop sharing</button>
+          <button id="cut-pc-btn" class="btn primary danger-fill" hidden>Stop PC sound</button>
+        </div>
+        <div class="volume">
+          <svg class="icon" aria-hidden="true"><use href="#i-vol"/></svg>
+          <input id="volume" type="range" min="0" max="100" value="100" aria-label="Volume">
+        </div>
       </div>
     </section>
 
@@ -109,12 +187,38 @@
         <ul id="pending" class="list"></ul>
       </div>
 
-      <h3 id="queue-title">Queue</h3>
+      <div class="queue-head">
+        <div>
+          <h3 id="queue-title">Queue</h3>
+          <span id="queue-count" class="queue-count"></span>
+        </div>
+      </div>
+
+      <div class="search-box">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="queue-search" type="search" placeholder="Search songs, artists, people" aria-label="Search queue" autocomplete="off">
+        <button id="queue-search-clear" class="search-clear" title="Clear search" aria-label="Clear search" hidden><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+
+      <div id="host-tools" class="host-tools" hidden>
+        <div class="menu-wrap">
+          <button id="clear-menu-btn" class="tool-btn danger" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-trash"/></svg>Clear<svg class="icon chev"><use href="#i-chevron"/></svg></button>
+          <div id="clear-menu" class="menu-pop" role="menu" hidden>
+            <button id="clear-unavailable" role="menuitem">Clear unavailable <span id="clear-unavailable-count" class="num"></span></button>
+            <button id="clear-playlist" role="menuitem">Clear playlist</button>
+          </div>
+        </div>
+        <button id="remove-mine-btn" class="tool-btn"><svg class="icon"><use href="#i-trash"/></svg>Remove my songs</button>
+      </div>
+
       <ul id="queue" class="list grow"></ul>
       <p id="queue-empty" class="muted small" hidden>Nothing in the playlist yet.</p>
 
       <div id="add-box">
-        <button id="add" class="dashed">Add songs</button>
+        <div class="queue-footer">
+          <button id="add" class="dashed add-btn">Add songs</button>
+          <button id="settings-toggle" class="settings-btn" hidden aria-expanded="false"><svg class="icon"><use href="#i-settings"/></svg>Settings</button>
+        </div>
         <input id="file-input" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.webm" hidden>
         <p id="add-note" class="muted small"></p>
         <p id="refresh-note" class="warning small" hidden>This browser can't restore local files after a refresh. Use Chrome or Edge if you want your songs to survive a page refresh.</p>
@@ -126,7 +230,7 @@
       </div>
 
       <div id="host-settings" hidden>
-        <h3>Host settings</h3>
+        <h3>Room settings</h3>
         <label>Who can add songs
           <select id="mode">
             <option value="host">Only the host</option>
@@ -148,13 +252,14 @@
 
 <div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal-card">
+    <div id="modal-icon" class="modal-icon" aria-hidden="true" hidden><svg class="icon"><use href="#i-alert"/></svg></div>
     <h2 id="modal-title"></h2>
     <div id="modal-body"></div>
     <div id="modal-actions" class="row modal-actions"></div>
   </div>
 </div>
 
-<div id="toast" role="status"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="/vendor/music-metadata.js"></script>
 <script src="/audio.js"></script>
 <script src="/app.js"></script>

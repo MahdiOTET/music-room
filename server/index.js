@@ -165,6 +165,14 @@ async function startServer(options = {}) {
       case 'approve-suggestion': room.approveSuggestion(session, msg.id); break;
       case 'decline-suggestion': room.declineSuggestion(session, msg.id); break;
       case 'set-mode': room.setMode(session, msg.mode); break;
+      case 'rename-room': room.renameRoom(session, msg.name); break;
+      case 'rename-self': room.renameSelf(session, msg.name); break;
+      case 'set-shuffle': room.setShuffle(session, msg.enabled); break;
+      case 'set-repeat': room.setRepeat(session, msg.mode); break;
+      case 'move-track': room.moveTrack(session, msg.id, msg.toIndex); break;
+      case 'clear-playlist': room.clearPlaylist(session); break;
+      case 'clear-unavailable': room.clearUnavailable(session); break;
+      case 'remove-my-tracks': room.removeMyTracks(session); break;
       case 'play': room.play(session); break;
       case 'pause': room.pause(session); break;
       case 'next': room.next(session); break;

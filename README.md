@@ -34,9 +34,12 @@ Only TCP port 41235 is used (HTTPS, WebSocket and audio — no UDP discovery or 
 ## How it works
 
 - **Lobby:** the first page lists open rooms and lets you create one. Each room has its own link (`/r/<id>`) and QR code; scan the QR from a phone or copy the link.
-- **Host:** whoever creates a room is its host. The host chooses who can add songs (only the host / members suggest and host approves / everyone), controls play, pause, skip and the timeline, can remove any song, stops PC sound streams, and can hand over the host role with a private recovery link.
+- **Menu without leaving:** press **Menu** in the room (or the browser Back button) to browse open rooms while staying connected. Playback and your songs keep going, and a **Return to room** card takes you back. Creating or opening another room asks before leaving the current one.
+- **Rename:** the host can rename the room with the pencil button next to its name. Anyone can rename themselves by clicking their own name chip in the room.
+- **Host:** whoever creates a room is its host. The host chooses who can add songs (in **Settings** — only the host / members suggest and host approves / everyone), controls play, pause, skip and the timeline, can remove any song, stops PC sound streams, and can hand over the host role with a private recovery link.
+- **Playlist controls:** the queue has a search box that filters by song, artist or person. The host can shuffle, cycle repeat (off / all songs / one song), reorder songs by dragging or with the move buttons, clear unavailable songs, clear the whole playlist, and remove their own songs. Bulk clear actions, removing your songs, stopping PC sound and leaving ask for confirmation first. Shuffle and repeat are saved with the room.
 - **Adding songs:** choose songs from your own device. Only their title, artist, duration and a small cover image are sent to the server. The audio file stays on your computer and is streamed when your song plays.
-- **Playing:** the host plays a song and the browser that owns it encodes it once as Opus (128 kbps stereo). The server relays the packets to everyone, including the owner, so every browser plays the same stream with a small (~50 ms) jitter buffer. Nothing is uploaded.
+- **Playing:** the host plays a song and the browser that owns it encodes it once as Opus (128 kbps stereo). The server relays the packets to everyone, including the owner, so every browser plays the same stream with a small (~50 ms) jitter buffer. Nothing is uploaded. In playlist mode the cover sits on a spinning record and tints the page background from its colours (the bar visualizer is used only for PC sound).
 - **Owner away:** if the owner disconnects, their songs turn gray and are skipped. If their song was playing, the room pauses briefly (so a quick refresh can resume it), then moves on. A song removed because it was skipped stays in the list until the owner restores it.
 - **30-minute cleanup:** an owner who stays away for 30 minutes loses the songs they added; everyone is told.
 - **Rooms clean themselves up:** one hour after the last person leaves, the room and its saved settings/playlist are deleted. Joining before then cancels the timer. Playlists, host status and settings survive a server restart; playback resumes paused and owners reconnect to make their songs available again.
@@ -61,7 +64,7 @@ While someone is sharing PC sound, that tab mutes the room's playback locally so
 | Safari 26+ (macOS 26+) | yes | yes | no |
 | Phones | best effort — recent Chrome on Android, Safari 26+ on iOS 26+ | same, PC sound not available | no |
 
-WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page. In Firefox and Safari the app warns you: local files cannot be restored after a refresh there. **Use Chrome or Edge if you want your songs to survive a refresh**; otherwise re-add the files. Locking a phone or leaving the browser usually stops its audio.
+WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page. In Firefox and Safari the app warns you: local files cannot be restored after a refresh there. **Use Chrome or Edge if you want your songs to survive a refresh**; otherwise re-add the files. The layout adapts to phone screens (single column, larger touch targets), but locking a phone or leaving the browser usually stops its audio.
 
 ## Configuration
 

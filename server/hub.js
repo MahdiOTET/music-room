@@ -7,6 +7,15 @@ const cleanName = (value, fallback) => cleanText(value, 40) || fallback;
 const isSession = (value) => typeof value === 'string' && /^[a-f0-9]{32,64}$/.test(value);
 const validTrackId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value);
 const newToken = (bytes = 24) => crypto.randomBytes(bytes).toString('hex');
+const shuffledIds = (ids) => {
+  const out = [...ids];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+};
+const REPEAT_MODES = ['off', 'all', 'one'];
 
 const DEFAULT_TIMERS = {
   sweepMs: 500,
@@ -95,7 +104,13 @@ class Room {
       currentTrackId: status === 'idle' ? null : currentTrackId,
       position: status === 'idle' ? 0 : Math.max(0, Number(saved.position) || 0),
       positionAt: 0,
+      shuffle: saved.shuffle === true,
+      repeat: REPEAT_MODES.includes(saved.repeat) ? saved.repeat : 'off',
     };
+    this.shuffleOrder = Array.isArray(saved.shuffleOrder)
+      ? saved.shuffleOrder.filter((id) => typeof id === 'string')
+      : [];
+    if (this.playback.shuffle) this.ensureShuffleOrder();
 
     this.pcStream = null;
     this.pcResume = null;
@@ -119,7 +134,11 @@ class Room {
       members: [...this.members.values()].map((m) => ({ sessionId: m.sessionId, name: m.name, joinedAt: m.joinedAt })),
       playlist: this.playlist.map(stripAvailable),
       suggestions: this.suggestions.map(stripAvailable),
-      playback: { status: this.playback.status, mode: this.playback.mode, currentTrackId: this.playback.currentTrackId, position: pos },
+      playback: {
+        status: this.playback.status, mode: this.playback.mode, currentTrackId: this.playback.currentTrackId, position: pos,
+        shuffle: this.playback.shuffle, repeat: this.playback.repeat,
+        shuffleOrder: this.playback.shuffle ? [...this.ensureShuffleOrder()] : [],
+      },
       emptySince: this.emptySince,
     };
   }
@@ -220,6 +239,8 @@ class Room {
         duration: current?.duration || 0,
         streamReady: this.streamReady,
         wasPlayingBeforePc: this.pcResume?.wasPlaying ?? false,
+        shuffle: this.playback.shuffle,
+        repeat: this.playback.repeat,
       },
       pcStream: pc ? { streamerSessionId: pc.streamerSessionId, streamerName: this.memberName(pc.streamerSessionId), startedAt: pc.startedAt } : null,
       requests: { admin: publicReq(this.adminRequest), handover: publicReq(this.handoverRequest) },
@@ -389,8 +410,10 @@ class Room {
       sendJSON(m.ws, { type: 'tracks-pending', ids: added.map((t) => t.id) });
     } else {
       this.playlist.push(...added);
+      for (const t of added) this.addToShuffleOrder(t.id);
       const first = added[0];
       if (this.playback.mode === 'playlist' && this.playback.status === 'idle' && !this.playback.currentTrackId && first.available) {
+        if (this.playback.shuffle) this.resetShuffleTo(first.id);
         this.startTrack(first.id, 0);
         return;
       }
@@ -405,8 +428,10 @@ class Room {
     const [t] = this.suggestions.splice(idx, 1);
     if (this.playlist.some((x) => x.id === t.id)) return;
     this.playlist.push(t);
+    this.addToShuffleOrder(t.id);
     this.send(t.ownerSessionId, { type: 'suggestion-approved', id: t.id });
     if (this.playback.mode === 'playlist' && this.playback.status === 'idle' && !this.playback.currentTrackId && t.available) {
+      if (this.playback.shuffle) this.resetShuffleTo(t.id);
       this.startTrack(t.id, 0);
       return;
     }
@@ -431,16 +456,19 @@ class Room {
     if (idx >= 0) {
       const t = this.playlist[idx];
       if (!isAdmin && t.ownerSessionId !== session) return;
+      const removingCurrent = this.playback.currentTrackId === id;
+      const wasPlaying = removingCurrent && this.playback.mode === 'playlist' && this.playback.status === 'playing';
+      const next = wasPlaying ? this.pickNext(id, { wrap: this.playback.repeat === 'all', excludeIds: [id] }) : null;
       this.playlist.splice(idx, 1);
-      if (this.playback.currentTrackId === id) {
+      this.shuffleOrder = this.shuffleOrder.filter((x) => x !== id);
+      if (removingCurrent) {
         if (this.blackout?.trackId === id) this.blackout = null;
-        const wasPlaying = this.playback.mode === 'playlist' && this.playback.status === 'playing';
-        this.streamReady = false;
-        this.startDeadline = 0;
-        this.lastPacketAt = 0;
         if (wasPlaying) {
+          this.streamReady = false;
+          this.startDeadline = 0;
+          this.lastPacketAt = 0;
+          this.lastConfig = null;
           this.broadcast({ type: 'stream-stop', reason: 'removed' });
-          const next = this.playlist.slice(idx).find((x) => x.available);
           if (next) { this.startTrack(next.id, 0); return; }
           this.goIdle();
           return;
@@ -468,6 +496,236 @@ class Room {
     this.mode = mode;
     const labels = { host: 'only the host can add songs', suggest: 'members can suggest songs', all: 'everyone can add songs' };
     this.notice('all', `${this.memberName(session)} changed the room: ${labels[mode]}.`);
+    this.broadcastState();
+  }
+
+  renameRoom(session, name) {
+    if (session !== this.adminSessionId) return;
+    const next = cleanText(name, 40);
+    if (!next) { this.send(session, { type: 'error', message: 'Room name cannot be empty.' }); return; }
+    if (next === this.name) return;
+    const old = this.name;
+    this.name = next;
+    this.notice('all', `${this.memberName(session)} renamed the room from "${old}" to "${next}".`);
+    this.broadcastState();
+  }
+
+  renameSelf(session, name) {
+    const m = this.members.get(session);
+    if (!m?.connected) return;
+    const next = cleanText(name, 40);
+    if (!next) { sendJSON(m.ws, { type: 'error', message: 'Your name cannot be empty.' }); return; }
+    if (next === m.name) return;
+    const old = m.name;
+    m.name = next;
+    this.notice('all', `${old} is now known as ${next}.`);
+    this.broadcastState();
+  }
+
+  // ---------- playlist order: shuffle & repeat ----------
+  ensureShuffleOrder() {
+    const ids = new Set(this.playlist.map((t) => t.id));
+    const next = this.shuffleOrder.filter((id) => ids.has(id));
+    const have = new Set(next);
+    const missing = [];
+    for (const t of this.playlist) if (!have.has(t.id)) missing.push(t.id);
+    if (missing.length) next.push(...shuffledIds(missing));
+    this.shuffleOrder = next;
+    return next;
+  }
+
+  effectiveOrder() {
+    if (!this.playback.shuffle) return this.playlist;
+    const byId = new Map(this.playlist.map((t) => [t.id, t]));
+    return this.ensureShuffleOrder().map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  addToShuffleOrder(id) {
+    if (!this.playback.shuffle) return;
+    this.ensureShuffleOrder();
+    const existing = this.shuffleOrder.indexOf(id);
+    if (existing >= 0) this.shuffleOrder.splice(existing, 1);
+    const cur = this.shuffleOrder.indexOf(this.playback.currentTrackId);
+    const at = cur < 0
+      ? Math.floor(Math.random() * (this.shuffleOrder.length + 1))
+      : cur + 1 + Math.floor(Math.random() * (this.shuffleOrder.length - cur));
+    this.shuffleOrder.splice(at, 0, id);
+  }
+
+  reshuffleCycle() {
+    this.shuffleOrder = shuffledIds(this.playlist.map((t) => t.id));
+  }
+
+  resetShuffleTo(trackId) {
+    if (!this.playback.shuffle) return;
+    this.shuffleOrder = shuffledIds(this.playlist.map((t) => t.id));
+    const i = this.shuffleOrder.indexOf(trackId);
+    if (i > 0) {
+      const [id] = this.shuffleOrder.splice(i, 1);
+      this.shuffleOrder.unshift(id);
+    }
+  }
+
+  pickNext(currentId, { wrap = false, excludeIds = null } = {}) {
+    const skip = excludeIds instanceof Set ? excludeIds : new Set(excludeIds ? [excludeIds] : []);
+    const ok = (t) => !!t && t.available && !skip.has(t.id);
+    const order = this.effectiveOrder();
+    const idx = order.findIndex((t) => t.id === currentId);
+    for (let i = idx + 1; i < order.length; i++) if (ok(order[i])) return order[i];
+    if (!wrap) return null;
+    if (this.playback.shuffle && idx >= 0) {
+      this.reshuffleCycle();
+      const fresh = this.effectiveOrder();
+      for (const t of fresh) if (ok(t) && t.id !== currentId) return t;
+      const same = fresh.find((t) => t.id === currentId);
+      if (same && ok(same)) return same;
+      return null;
+    }
+    for (let i = 0; i < Math.max(0, idx); i++) if (ok(order[i])) return order[i];
+    if (idx === -1) for (const t of order) if (ok(t)) return t;
+    if (idx >= 0 && ok(order[idx])) return order[idx];
+    return null;
+  }
+
+  pickPrev(currentId, { wrap = false } = {}) {
+    const ok = (t) => !!t && t.available;
+    const order = this.effectiveOrder();
+    const idx = order.findIndex((t) => t.id === currentId);
+    for (let i = idx - 1; i >= 0; i--) if (ok(order[i])) return order[i];
+    if (wrap) for (let i = order.length - 1; i > idx; i--) if (ok(order[i])) return order[i];
+    return null;
+  }
+
+  setShuffle(session, enabled) {
+    if (session !== this.adminSessionId) return;
+    const next = !!enabled;
+    if (this.playback.shuffle === next) return;
+    this.playback.shuffle = next;
+    if (next) {
+      this.resetShuffleTo(this.playback.currentTrackId);
+    } else {
+      this.shuffleOrder = [];
+    }
+    this.notice('all', `Host turned shuffle ${next ? 'on' : 'off'}.`);
+    this.broadcastState();
+  }
+
+  setRepeat(session, mode) {
+    if (session !== this.adminSessionId || !REPEAT_MODES.includes(mode)) return;
+    if (this.playback.repeat === mode) return;
+    this.playback.repeat = mode;
+    const labels = { off: 'off', all: 'repeat all', one: 'repeat one song' };
+    this.notice('all', `Host set playback to ${labels[mode]}.`);
+    this.broadcastState();
+  }
+
+  moveTrack(session, id, toIndex) {
+    if (session !== this.adminSessionId) return;
+    const from = this.playlist.findIndex((t) => t.id === id);
+    const target = Number(toIndex);
+    if (from < 0 || !Number.isInteger(target)) return;
+    const to = Math.max(0, Math.min(this.playlist.length - 1, target));
+    if (to === from) return;
+    const [track] = this.playlist.splice(from, 1);
+    this.playlist.splice(to, 0, track);
+    if (this.playback.shuffle) this.ensureShuffleOrder();
+    this.broadcastState();
+  }
+
+  clearPlaylist(session) {
+    if (session !== this.adminSessionId) return;
+    const count = this.playlist.length;
+    if (!count) return;
+    const ids = new Set(this.playlist.map((t) => t.id));
+    const hadCurrent = ids.has(this.playback.currentTrackId);
+    let wasPlaying = false;
+    this.playlist = [];
+    this.shuffleOrder = [];
+    if (this.blackout && ids.has(this.blackout.trackId)) this.blackout = null;
+    if (this.playback.mode === 'playlist') {
+      wasPlaying = this.playback.status === 'playing';
+      this.streamReady = false;
+      this.startDeadline = 0;
+      this.lastPacketAt = 0;
+      this.lastConfig = null;
+      this.playback.status = 'idle';
+      this.playback.currentTrackId = null;
+      this.playback.position = 0;
+      this.playback.positionAt = 0;
+      if (wasPlaying) this.broadcast({ type: 'stream-stop', reason: 'cleared' });
+    } else if (hadCurrent) {
+      this.playback.currentTrackId = null;
+      this.playback.status = 'idle';
+      this.playback.position = 0;
+      this.playback.positionAt = 0;
+    }
+    this.notice('all', `Host cleared the playlist${count ? ` (${count} ${count === 1 ? 'song' : 'songs'})` : ''}.`);
+    this.broadcastState();
+  }
+
+  clearUnavailable(session) {
+    if (session !== this.adminSessionId) return;
+    const removed = new Set(this.playlist.filter((t) => !t.available).map((t) => t.id));
+    if (!removed.size) return;
+    const curId = this.playback.currentTrackId;
+    const removingCurrent = removed.has(curId);
+    const wasPlaying = removingCurrent && this.playback.mode === 'playlist' && this.playback.status === 'playing';
+    let next = null;
+    if (wasPlaying) next = this.pickNext(curId, { wrap: this.playback.repeat === 'all', excludeIds: removed });
+    this.playlist = this.playlist.filter((t) => !removed.has(t.id));
+    this.shuffleOrder = this.shuffleOrder.filter((id) => !removed.has(id));
+    if (this.blackout && removed.has(this.blackout.trackId)) this.blackout = null;
+    const count = removed.size;
+    this.notice('all', `Host removed ${count} unavailable ${count === 1 ? 'song' : 'songs'} from the playlist.`);
+    if (removingCurrent && this.playback.mode === 'playlist') {
+      if (wasPlaying) {
+        this.streamReady = false;
+        this.startDeadline = 0;
+        this.lastPacketAt = 0;
+        this.lastConfig = null;
+        this.broadcast({ type: 'stream-stop', reason: 'cleared' });
+        if (next) { this.startTrack(next.id, 0); return; }
+      }
+      this.goIdle();
+      return;
+    }
+    if (removingCurrent) {
+      this.playback.currentTrackId = null;
+      this.playback.position = 0;
+      this.playback.positionAt = 0;
+      this.playback.status = 'idle';
+    }
+    this.broadcastState();
+  }
+
+  removeMyTracks(session) {
+    const m = this.members.get(session);
+    if (!m?.connected) return;
+    const ids = new Set([...this.playlist, ...this.suggestions].filter((t) => t.ownerSessionId === session).map((t) => t.id));
+    if (!ids.size) return;
+    const curId = this.playback.currentTrackId;
+    const removingCurrent = this.playback.mode === 'playlist' && ids.has(curId);
+    const wasPlaying = removingCurrent && this.playback.status === 'playing';
+    let next = null;
+    if (wasPlaying) next = this.pickNext(curId, { wrap: this.playback.repeat === 'all', excludeIds: ids });
+    this.playlist = this.playlist.filter((t) => !ids.has(t.id));
+    this.suggestions = this.suggestions.filter((t) => !ids.has(t.id));
+    this.shuffleOrder = this.shuffleOrder.filter((id) => !ids.has(id));
+    if (this.blackout && ids.has(this.blackout.trackId)) this.blackout = null;
+    const count = ids.size;
+    this.notice('all', `${m.name} removed ${count === 1 ? 'their song' : `${count} of their songs`}.`);
+    if (removingCurrent) {
+      if (wasPlaying) {
+        this.streamReady = false;
+        this.startDeadline = 0;
+        this.lastPacketAt = 0;
+        this.lastConfig = null;
+        this.broadcast({ type: 'stream-stop', reason: 'cleared' });
+        if (next) { this.startTrack(next.id, 0); return; }
+      }
+      this.goIdle();
+      return;
+    }
     this.broadcastState();
   }
 
@@ -510,21 +768,11 @@ class Room {
     this.broadcastState();
   }
 
-  advanceFrom(index) {
-    const next = this.playlist.slice(index + 1).find((t) => t.available);
-    if (next) return this.startTrack(next.id, 0);
-    this.broadcast({ type: 'stream-stop', reason: 'end' });
-    this.goIdle();
-    return false;
-  }
-
   play(session) {
     if (session !== this.adminSessionId || this.playback.mode !== 'playlist' || this.playback.status === 'playing') return;
     const cur = this.currentTrack();
     if (cur && cur.available) { this.startTrack(cur.id, this.playback.position); return; }
-    const curIdx = cur ? this.playlist.findIndex((t) => t.id === cur.id) : -1;
-    const next = (curIdx >= 0 ? this.playlist.slice(curIdx + 1).find((t) => t.available) : null)
-      || this.playlist.find((t) => t.available);
+    const next = this.pickNext(cur ? cur.id : null, { wrap: this.playback.repeat === 'all' });
     if (next) this.startTrack(next.id, 0);
     else this.broadcastState();
   }
@@ -545,20 +793,22 @@ class Room {
 
   next(session) {
     if (session !== this.adminSessionId || this.playback.mode !== 'playlist') return;
-    const idx = this.playlist.findIndex((t) => t.id === this.playback.currentTrackId);
-    this.advanceFrom(idx);
+    const next = this.pickNext(this.playback.currentTrackId, { wrap: this.playback.repeat === 'all' });
+    if (next) { this.startTrack(next.id, 0); return; }
+    if (this.playback.status === 'playing') this.broadcast({ type: 'stream-stop', reason: 'end' });
+    this.goIdle();
   }
 
   prev(session) {
     if (session !== this.adminSessionId || this.playback.mode !== 'playlist') return;
-    const idx = this.playlist.findIndex((t) => t.id === this.playback.currentTrackId);
-    if (idx >= 0 && this.playback.status === 'playing' && this.currentPosition() > 4) {
+    const cur = this.currentTrack();
+    if (cur && this.playback.status === 'playing' && this.currentPosition() > 4) {
       this.seekTo(0);
       return;
     }
-    const previous = this.playlist.slice(0, Math.max(0, idx)).reverse().find((t) => t.available);
+    const previous = this.pickPrev(this.playback.currentTrackId, { wrap: this.playback.repeat === 'all' });
     if (previous) { this.startTrack(previous.id, 0); return; }
-    if (idx >= 0 && this.currentTrack()?.available) this.startTrack(this.playback.currentTrackId, 0);
+    if (cur?.available) this.startTrack(cur.id, 0);
   }
 
   seek(session, value) {
@@ -588,6 +838,7 @@ class Room {
     const track = this.playlist.find((t) => t.id === id);
     if (!track || !track.available) return;
     if (this.playback.mode === 'pcsound') this.endPcSound('host');
+    if (this.playback.shuffle) this.resetShuffleTo(id);
     this.startTrack(id, 0);
   }
 
@@ -618,11 +869,11 @@ class Room {
     if (this.playback.mode !== 'playlist' || this.playback.status !== 'playing') return;
     const track = this.currentTrack();
     if (!track || track.ownerSessionId !== session || msg.trackId !== track.id) return;
-    const idx = this.playlist.findIndex((t) => t.id === track.id);
     this.streamReady = false;
     this.startDeadline = 0;
     this.lastPacketAt = 0;
-    const next = this.playlist.slice(idx + 1).find((t) => t.available);
+    if (this.playback.repeat === 'one' && track.available) { this.startTrack(track.id, 0); return; }
+    const next = this.pickNext(track.id, { wrap: this.playback.repeat === 'all' });
     if (next) { this.startTrack(next.id, 0); return; }
     // Let listeners drain the last buffered packets instead of stopping them abruptly.
     this.goIdle();
@@ -633,7 +884,6 @@ class Room {
     const track = this.currentTrack();
     if (!track || track.ownerSessionId !== session || msg.trackId !== track.id) return;
     track.available = false;
-    const idx = this.playlist.findIndex((t) => t.id === track.id);
     const why = cleanText(msg.reason, 120);
     this.send(session, { type: 'track-unusable', id: track.id, reason: why });
     this.notice('all', `Could not play "${track.title}"${why ? `: ${why}` : ''}.`);
@@ -641,7 +891,7 @@ class Room {
     this.streamReady = false;
     this.startDeadline = 0;
     this.lastPacketAt = 0;
-    const next = this.playlist.slice(idx + 1).find((t) => t.available);
+    const next = this.pickNext(track.id, { wrap: this.playback.repeat === 'all' });
     if (next) this.startTrack(next.id, 0);
     else this.goIdle();
   }
@@ -650,13 +900,12 @@ class Room {
     if (this.playback.mode !== 'playlist' || this.playback.status !== 'playing') return;
     const track = this.currentTrack();
     if (!track || track.ownerSessionId !== session || msg.trackId !== track.id) return;
-    const idx = this.playlist.findIndex((t) => t.id === track.id);
     this.notice('all', `${this.memberName(session)} skipped "${track.title}".`);
     this.broadcast({ type: 'stream-stop', reason: 'owner-skip' });
     this.lastConfig = null;
     this.streamReady = false;
     this.startDeadline = 0;
-    const next = this.playlist.slice(idx + 1).find((t) => t.available);
+    const next = this.pickNext(track.id, { wrap: this.playback.repeat === 'all', excludeIds: [track.id] });
     if (next) this.startTrack(next.id, 0);
     else this.goIdle();
   }
@@ -937,8 +1186,7 @@ class Room {
     const cur = this.currentTrack();
     if (resume.wasPlaying) {
       if (cur && cur.available) { this.startTrack(cur.id, this.playback.position); return; }
-      const idx = cur ? this.playlist.findIndex((t) => t.id === cur.id) : -1;
-      const next = this.playlist.slice(idx + 1).find((t) => t.available);
+      const next = this.pickNext(cur ? cur.id : null, { wrap: this.playback.repeat === 'all' });
       if (next) { this.startTrack(next.id, 0); return; }
       this.goIdle();
       return;
@@ -981,6 +1229,7 @@ class Room {
         const t = this.playlist[i];
         if (t.ownerSessionId !== m.sessionId) continue;
         this.playlist.splice(i, 1);
+        this.shuffleOrder = this.shuffleOrder.filter((id) => id !== t.id);
         removed++;
         if (this.playback.currentTrackId === t.id) {
           if (this.blackout?.trackId === t.id) this.blackout = null;
@@ -1004,8 +1253,7 @@ class Room {
       const { trackId } = this.blackout;
       this.blackout = null;
       if (this.playback.mode === 'playlist' && this.playback.currentTrackId === trackId) {
-        const idx = this.playlist.findIndex((t) => t.id === trackId);
-        const next = this.playlist.slice(idx + 1).find((t) => t.available);
+        const next = this.pickNext(trackId, { wrap: this.playback.repeat === 'all' });
         if (next) this.startTrack(next.id, 0);
         else this.goIdle();
       }
@@ -1015,11 +1263,10 @@ class Room {
     if (this.playback.mode === 'playlist' && this.playback.status === 'playing' && !this.streamReady && this.startDeadline && now > this.startDeadline) {
       const track = this.currentTrack();
       if (track) {
-        const idx = this.playlist.findIndex((t) => t.id === track.id);
         this.notice('all', `${this.memberName(track.ownerSessionId)}'s browser did not start "${track.title}". Skipping it for now.`);
         this.broadcast({ type: 'stream-stop', reason: 'start-timeout' });
         this.startDeadline = 0;
-        const next = this.playlist.slice(idx + 1).find((t) => t.available);
+        const next = this.pickNext(track.id, { wrap: this.playback.repeat === 'all', excludeIds: [track.id] });
         if (next) this.startTrack(next.id, 0);
         else this.goIdle();
       }
@@ -1028,13 +1275,12 @@ class Room {
     // The stream stopped sending packets unexpectedly.
     if (this.playback.mode === 'playlist' && this.playback.status === 'playing' && this.streamReady && this.lastPacketAt && now - this.lastPacketAt > this.timers.stallMs) {
       const track = this.currentTrack();
-      const idx = this.playlist.findIndex((t) => t.id === track?.id);
       if (track) this.notice('all', `${this.memberName(track.ownerSessionId)}'s audio stopped sending.`);
       this.broadcast({ type: 'stream-stop', reason: 'stall' });
       this.streamReady = false;
       this.startDeadline = 0;
       this.lastPacketAt = 0;
-      const next = this.playlist.slice(idx + 1).find((t) => t.available);
+      const next = track ? this.pickNext(track.id, { wrap: this.playback.repeat === 'all', excludeIds: [track.id] }) : null;
       if (next) this.startTrack(next.id, 0);
       else this.goIdle();
     }
