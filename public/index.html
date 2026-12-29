@@ -29,11 +29,9 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5h5v2M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 15.5H3L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".9" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
-    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></symbol>
-    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7M3 12h13a5 5 0 0 1 5 5v2"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="17" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="17" r="1.4" fill="currentColor" stroke="none"/></symbol>
   </defs>
 </svg>
 
@@ -42,7 +40,6 @@
 <main id="start" class="screen lobby" hidden>
   <header class="lobby-top">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Music Room</div>
-    <div id="lobby-room-chip" class="now-chip" hidden></div>
   </header>
 
   <div class="lobby-content">
@@ -73,7 +70,7 @@
 
       <section class="panel join-panel">
         <h2>Open rooms</h2>
-        <p class="lede">Rooms on this network running Music Room</p>
+        <p class="lede" id="open-rooms-lede">Rooms on this network running Music Room</p>
         <ul id="rooms" class="list room-list"></ul>
         <p id="no-rooms" class="muted">No open rooms yet. Create one, or open the address another person shares.</p>
         <div class="join-other">
@@ -105,23 +102,39 @@
         <button id="edit-room" class="edit-dot" title="Rename room" aria-label="Rename room" hidden><svg class="icon"><use href="#i-edit"/></svg></button>
       </div>
       <p class="status"><span class="dot" aria-hidden="true"></span><span id="subtitle">Connecting…</span><span id="room-summary"></span></p>
-      <div id="share-popover" class="share-popover" hidden>
-        <div id="share" class="row wrap"></div>
-        <div id="share-extra" class="row" hidden>
-          <img id="room-qr" alt="QR code for this room" hidden>
-        </div>
-      </div>
     </div>
     <div class="top-actions">
-      <div class="people">
-        <div id="users-box">
-          <h3 id="users-title">In the room</h3>
-          <ul id="users"></ul>
-        </div>
-      </div>
-      <button id="share-btn" class="btn ghost"><svg class="icon"><use href="#i-share"/></svg>Share</button>
+      <button id="share-btn" class="btn ghost" aria-expanded="false" aria-haspopup="dialog"><svg class="icon"><use href="#i-share"/></svg>Share</button>
+      <button id="settings-btn" class="btn ghost" aria-expanded="false" aria-haspopup="dialog" hidden><svg class="icon"><use href="#i-settings"/></svg>Settings</button>
       <button id="menu-btn" class="btn ghost"><svg class="icon"><use href="#i-menu"/></svg>Menu</button>
       <button id="leave" class="icon-btn" title="Leave room" aria-label="Leave room"><svg class="icon"><use href="#i-leave"/></svg></button>
+    </div>
+    <div id="share-popover" class="share-popover" role="dialog" aria-label="Share this room" hidden>
+      <div id="share" class="row wrap"></div>
+      <div id="share-extra" class="row" hidden>
+        <img id="room-qr" alt="QR code for this room" hidden>
+      </div>
+    </div>
+    <div id="settings-popover" class="settings-popover" role="dialog" aria-label="Room settings" hidden>
+      <div class="popover-head">
+        <h3>Room settings</h3>
+        <button id="settings-close" class="icon-btn small" type="button" aria-label="Close settings"><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="host-settings">
+        <label>Who can add songs
+          <select id="mode">
+            <option value="host">Only the host</option>
+            <option value="suggest">Members suggest, host approves</option>
+            <option value="all">Everyone</option>
+          </select>
+        </label>
+        <div id="admin-link-box" class="info-box" hidden>
+          <p class="small"><b>Host recovery link</b></p>
+          <p class="muted small">Anyone with this link becomes the host. Keep it private and use it only for yourself.</p>
+          <button id="copy-admin-link" type="button">Copy recovery link</button>
+        </div>
+        <button id="claim-admin" type="button" hidden>Claim host</button>
+      </div>
     </div>
   </header>
 
@@ -159,7 +172,7 @@
 
       <div id="playback-flags" class="flags" aria-live="polite"></div>
 
-      <div class="row controls">
+      <div class="controls">
         <div id="transport" class="transport" hidden>
           <button id="shuffle" class="tbtn" title="Shuffle" aria-label="Shuffle" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button>
           <button id="prev" class="tbtn" title="Previous" aria-label="Previous"><svg class="icon"><use href="#i-prev"/></svg></button>
@@ -167,7 +180,7 @@
           <button id="next" class="tbtn" title="Skip" aria-label="Skip"><svg class="icon"><use href="#i-next"/></svg></button>
           <button id="repeat" class="tbtn" title="Repeat: off" aria-label="Repeat: off" aria-pressed="false"><svg class="icon"><use href="#i-repeat"/></svg><span id="repeat-badge" class="repeat-badge" aria-hidden="true"></span></button>
         </div>
-        <div id="pc-actions" class="pc-actions row">
+        <div id="pc-actions" class="pc-actions">
           <button id="pc-btn" class="btn ghost pc-btn"><svg class="icon"><use href="#i-monitor"/></svg><span id="pc-btn-label">Share PC sound</span></button>
           <button id="stop-pc-btn" class="btn primary" hidden>Stop sharing</button>
           <button id="cut-pc-btn" class="btn primary danger-fill" hidden>Stop PC sound</button>
@@ -182,70 +195,63 @@
     <aside class="panel side">
       <div id="request-box" class="request-box" hidden></div>
 
-      <div id="pending-box" hidden>
-        <h3>Suggestions waiting for the host</h3>
-        <ul id="pending" class="list"></ul>
+      <div class="panel-tabs" role="tablist" aria-label="Queue and members">
+        <button id="tab-queue" class="panel-tab on" type="button" role="tab" aria-selected="true" aria-controls="panel-queue">
+          <span id="queue-title">Queue</span><span id="tab-queue-count" class="tab-count"></span>
+        </button>
+        <button id="tab-members" class="panel-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-members">
+          <span>Members</span><span id="tab-members-count" class="tab-count"></span>
+        </button>
       </div>
 
-      <div class="queue-head">
-        <div>
-          <h3 id="queue-title">Queue</h3>
-          <span id="queue-count" class="queue-count"></span>
+      <div id="panel-queue" class="panel-pane" role="tabpanel" aria-labelledby="tab-queue">
+        <div id="pending-box" hidden>
+          <h3>Suggestions waiting for the host</h3>
+          <ul id="pending" class="list"></ul>
         </div>
-      </div>
 
-      <div class="search-box">
-        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-        <input id="queue-search" type="search" placeholder="Search songs, artists, people" aria-label="Search queue" autocomplete="off">
-        <button id="queue-search-clear" class="search-clear" title="Clear search" aria-label="Clear search" hidden><svg class="icon"><use href="#i-close"/></svg></button>
-      </div>
+        <div class="search-box">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="queue-search" type="search" placeholder="Search songs, artists, people" aria-label="Search queue" autocomplete="off">
+          <button id="queue-search-clear" class="search-clear" title="Clear search" aria-label="Clear search" hidden><svg class="icon"><use href="#i-close"/></svg></button>
+        </div>
 
-      <div id="host-tools" class="host-tools" hidden>
-        <div class="menu-wrap">
-          <button id="clear-menu-btn" class="tool-btn danger" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-trash"/></svg>Clear<svg class="icon chev"><use href="#i-chevron"/></svg></button>
-          <div id="clear-menu" class="menu-pop" role="menu" hidden>
-            <button id="clear-unavailable" role="menuitem">Clear unavailable <span id="clear-unavailable-count" class="num"></span></button>
-            <button id="clear-playlist" role="menuitem">Clear playlist</button>
+        <div class="queue-bar">
+          <span id="queue-count" class="queue-count"></span>
+          <div id="host-tools" class="host-tools" hidden>
+            <div class="menu-wrap">
+              <button id="clear-menu-btn" class="tool-btn danger" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-trash"/></svg>Clear<svg class="icon chev"><use href="#i-chevron"/></svg></button>
+              <div id="clear-menu" class="menu-pop" role="menu" hidden>
+                <button id="clear-unavailable" role="menuitem">Clear unavailable <span id="clear-unavailable-count" class="num"></span></button>
+                <button id="clear-playlist" role="menuitem">Clear playlist</button>
+              </div>
+            </div>
+            <button id="remove-mine-btn" class="tool-btn"><svg class="icon"><use href="#i-trash"/></svg>Remove my songs</button>
           </div>
         </div>
-        <button id="remove-mine-btn" class="tool-btn"><svg class="icon"><use href="#i-trash"/></svg>Remove my songs</button>
-      </div>
 
-      <ul id="queue" class="list grow"></ul>
-      <p id="queue-empty" class="muted small" hidden>Nothing in the playlist yet.</p>
+        <ul id="queue" class="list grow"></ul>
+        <p id="queue-empty" class="muted small" hidden>Nothing in the playlist yet.</p>
 
-      <div id="add-box">
-        <div class="queue-footer">
+        <div id="add-box">
           <button id="add" class="dashed add-btn">Add songs</button>
-          <button id="settings-toggle" class="settings-btn" hidden aria-expanded="false"><svg class="icon"><use href="#i-settings"/></svg>Settings</button>
+          <input id="file-input" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.webm" hidden>
+          <p id="add-note" class="muted small"></p>
+          <p id="refresh-note" class="warning small" hidden>This browser can't restore local files after a refresh. Use Chrome or Edge if you want your songs to survive a page refresh.</p>
+          <div id="restore-box" class="info-box" hidden>
+            <p class="small" id="restore-text"></p>
+            <button id="restore-btn">Restore my songs</button>
+          </div>
+          <div id="lost-box" class="warning small" hidden></div>
         </div>
-        <input id="file-input" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.webm" hidden>
-        <p id="add-note" class="muted small"></p>
-        <p id="refresh-note" class="warning small" hidden>This browser can't restore local files after a refresh. Use Chrome or Edge if you want your songs to survive a page refresh.</p>
-        <div id="restore-box" class="info-box" hidden>
-          <p class="small" id="restore-text"></p>
-          <button id="restore-btn">Restore my songs</button>
-        </div>
-        <div id="lost-box" class="warning small" hidden></div>
+        <p id="room-rules" class="muted small">Songs stay on the computer of the person who added them. Only the audio is sent to the room.</p>
       </div>
 
-      <div id="host-settings" hidden>
-        <h3>Room settings</h3>
-        <label>Who can add songs
-          <select id="mode">
-            <option value="host">Only the host</option>
-            <option value="suggest">Members suggest, host approves</option>
-            <option value="all">Everyone</option>
-          </select>
-        </label>
-        <div id="admin-link-box" class="info-box" hidden>
-          <p class="small">Host recovery link (keep it private):</p>
-          <button id="copy-admin-link">Copy recovery link</button>
-          <p id="admin-link-note" class="muted small"></p>
-        </div>
-        <button id="claim-admin" hidden>Claim host</button>
+      <div id="panel-members" class="panel-pane members-pane" role="tabpanel" aria-labelledby="tab-members" hidden>
+        <h3 id="users-title">In the room</h3>
+        <ul id="users" class="member-list"></ul>
+        <p class="muted small">Click your own name to change it.</p>
       </div>
-      <p id="room-rules" class="muted small">Songs stay on the computer of the person who added them. Only the audio is sent to the room.</p>
     </aside>
   </div>
 </main>
@@ -260,6 +266,7 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="sr-live" class="sr-only" aria-live="polite"></div>
 <script src="/vendor/music-metadata.js"></script>
 <script src="/audio.js"></script>
 <script src="/app.js"></script>

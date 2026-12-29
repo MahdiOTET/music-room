@@ -205,7 +205,9 @@ let captureStartedAt = 0;
 let ownerBlockedTrackId = null;
 let warnedNoHandles = false;
 let queueQuery = '';
-let settingsOpen = false;
+let panelTab = 'queue';
+let dragReorder = null;
+let pendingHandleFocus = null;
 let currentPalette = null;
 let paletteKey = '';
 let paletteToken = 0;
@@ -323,19 +325,21 @@ async function openAddressTarget(url) {
   location.href = url;
 }
 function renderLobby() {
-  const rooms = lobbyRooms;
+  // While in a room, the active-room card above already represents it; list only other rooms.
+  const rooms = inRoom ? lobbyRooms.filter((r) => !roomIsCurrent(r)) : lobbyRooms;
+  $('open-rooms-lede').textContent = inRoom ? 'Other rooms on this network running Music Room' : 'Rooms on this network running Music Room';
   $('no-rooms').hidden = rooms.length > 0;
+  $('no-rooms').textContent = inRoom
+    ? 'No other open rooms right now. Create one below, or open the address another person shares.'
+    : 'No open rooms yet. Create one, or open the address another person shares.';
   $('rooms').replaceChildren(...rooms.map((r) => {
-    const current = roomIsCurrent(r);
-    const li = el('li', { className: `room-row ${current ? 'current-room' : ''}`.trim() });
+    const li = el('li', { className: 'room-row' });
     li.append(el('div', { className: 'room-avatar', 'aria-hidden': 'true', textContent: initial(r.name) }));
     const label = el('button', {
-      type: 'button', className: 'label', title: `Open ${r.name}`,
+      type: 'button', className: 'label', title: `Join ${r.name}`,
       onclick: () => openRoomTarget(r.id, r.name),
     });
-    const nameRow = el('span', { className: 'room-name', textContent: r.name });
-    if (current) nameRow.append(el('span', { className: 'in-badge', textContent: "You're here" }));
-    label.append(nameRow);
+    label.append(el('span', { className: 'room-name', textContent: r.name }));
     const bits = [`${r.online} online`, `${r.tracks} ${r.tracks === 1 ? 'song' : 'songs'}`];
     if (r.streaming === 'pc') bits.push('PC sound live');
     else if (r.streaming === 'playlist') bits.push('Playing');
@@ -351,7 +355,7 @@ function renderLobby() {
     }
     label.append(meta);
     const btn = el('button', {
-      type: 'button', className: 'join-btn', textContent: current ? 'Open' : 'Join',
+      type: 'button', className: 'join-btn', textContent: 'Join',
       onclick: () => openRoomTarget(r.id, r.name),
     });
     li.append(label, btn);
@@ -409,7 +413,6 @@ function addressToUrl(value) {
 function renderMenuChrome() {
   const active = inRoom && !!state;
   $('active-room-card').hidden = !active;
-  $('lobby-room-chip').hidden = !active;
   $('other-room-note').hidden = !inRoom;
   const name = state?.room?.name || 'your room';
   if (inRoom) {
@@ -424,14 +427,12 @@ function renderMenuChrome() {
 function renderActiveRoom() {
   if (!inRoom || !state) {
     $('active-room-card').hidden = true;
-    $('lobby-room-chip').hidden = true;
     return;
   }
   const s = state;
   const pc = s.playback.mode === 'pcsound';
   const cur = pc ? null : (s.playlist.find((t) => t.id === s.playback.currentTrackId) || null);
   const playing = pc ? !!s.pcStream : s.playback.status === 'playing';
-  const statusWord = pc ? 'PC sound' : (playing ? 'Playing' : (s.playback.status === 'paused' ? 'Paused' : 'Idle'));
   let trackLine;
   if (pc) trackLine = s.pcStream ? `PC sound live from ${s.pcStream.streamerName}` : 'PC sound';
   else if (cur) trackLine = `${cur.title}${cur.artist ? ` · ${cur.artist}` : ''}`;
@@ -453,18 +454,6 @@ function renderActiveRoom() {
   }
   meta.append(el('b', { textContent: trackLine }), document.createTextNode(` · ${metaBits.join(' · ')}`));
   $('active-room-card').hidden = false;
-
-  const chip = $('lobby-room-chip');
-  chip.replaceChildren();
-  const mini = el('span', { className: 'mini-cover', 'aria-hidden': 'true' });
-  if (cur?.cover) mini.append(el('img', { src: cur.cover, alt: '' }));
-  const info = el('span', { className: 'mini-info' });
-  info.append(el('b', { textContent: s.room.name }), el('span', { textContent: `${statusWord} · ${trackLine}` }));
-  chip.append(mini, info, el('button', {
-    type: 'button', className: 'btn primary sm', onclick: () => returnToRoom(),
-    ...{},
-  }, icon('back'), 'Return to room'));
-  chip.hidden = false;
 }
 function showLobbyScreen({ push = false } = {}) {
   if (!inRoom) return;
@@ -473,6 +462,8 @@ function showLobbyScreen({ push = false } = {}) {
   $('start').hidden = false;
   $('stage').hidden = true;
   $('share-popover').hidden = true;
+  $('share-btn').setAttribute('aria-expanded', 'false');
+  closeSettingsPopover();
   $('clear-menu').hidden = true;
   $('clear-menu-btn')?.setAttribute('aria-expanded', 'false');
   $('my-name').value = getName();
@@ -751,22 +742,26 @@ function makePalette(dominant, secondary, accent) {
   const dark = { r: 9, g: 8, b: 17 };
   return {
     dominant, secondary, accent,
-    base: rgbMix(dominant, dark, 0.88),
-    baseTop: rgbMix(dominant, { r: 30, g: 20, b: 56 }, 0.86),
-    artGlow: rgbString(accent, 0.42),
+    base: rgbMix(dominant, dark, 0.80),
+    baseTop: rgbMix(dominant, { r: 24, g: 16, b: 46 }, 0.76),
+    artGlow: rgbString(accent, 0.58),
+    artGlow2: rgbString(secondary, 0.48),
   };
 }
 const DEFAULT_PALETTE = makePalette({ r: 255, g: 110, b: 150 }, { r: 140, g: 80, b: 220 }, { r: 255, g: 150, b: 100 });
 const paletteCache = new Map();
 function paletteBackground(p, soft) {
-  const k = soft ? 0.65 : 1;
+  const k = soft ? 0.55 : 1;
+  const base = soft ? rgbMix(p.base, darkBase(), 0.5) : p.base;
+  const baseTop = soft ? rgbMix(p.baseTop, darkBase(), 0.45) : p.baseTop;
   return [
-    `radial-gradient(58% 70% at 20% 48%, ${rgbString(p.accent, 0.26 * k)}, transparent 64%)`,
-    `radial-gradient(52% 60% at 78% 14%, ${rgbString(p.secondary, 0.24 * k)}, transparent 66%)`,
-    `radial-gradient(46% 55% at 60% 95%, ${rgbString(p.dominant, 0.15 * k)}, transparent 70%)`,
-    `linear-gradient(155deg, ${rgbString(p.baseTop)} 0%, ${rgbString(p.base)} 48%, #08070f 100%)`,
+    `radial-gradient(62% 76% at 16% 46%, ${rgbString(p.accent, 0.34 * k)}, transparent 64%)`,
+    `radial-gradient(56% 66% at 82% 10%, ${rgbString(p.secondary, 0.28 * k)}, transparent 66%)`,
+    `radial-gradient(52% 60% at 58% 98%, ${rgbString(p.dominant, 0.2 * k)}, transparent 70%)`,
+    `linear-gradient(155deg, ${rgbString(baseTop)} 0%, ${rgbString(base)} 46%, ${rgbString(rgbMix(base, darkBase(), 0.55))} 100%)`,
   ].join(', ');
 }
+function darkBase() { return { r: 8, g: 7, b: 15 }; }
 function applyTheme(palette = DEFAULT_PALETTE) {
   currentPalette = palette;
   const soft = view !== 'room';
@@ -779,6 +774,7 @@ function applyTheme(palette = DEFAULT_PALETTE) {
   prev.classList.remove('on');
   activeBgLayer = activeBgLayer === 0 ? 1 : 0;
   document.documentElement.style.setProperty('--art-glow', palette.artGlow);
+  document.documentElement.style.setProperty('--art-glow-2', palette.artGlow2);
 }
 function applyCurrentTheme() {
   applyTheme(currentPalette || DEFAULT_PALETTE);
@@ -835,8 +831,13 @@ function extractPaletteFromImage(src) {
     img.src = src;
   });
 }
+function paletteKeyFor(track) {
+  if (!track) return 'default';
+  if (!track.cover) return `${track.id}:none`;
+  return `${track.id}:${track.cover.length}:${track.cover.slice(-40)}`;
+}
 function applyTrackPalette(track) {
-  const key = track && track.cover ? track.id : 'default';
+  const key = paletteKeyFor(track);
   if (key === paletteKey) { applyCurrentTheme(); return; }
   paletteKey = key;
   const token = ++paletteToken;
@@ -873,7 +874,25 @@ function renderAdminLink() {
   const base = lanBases()[0];
   adminLink = `${base}/r/${roomId}?admin=${encodeURIComponent(adminCode)}`;
   $('admin-link-box').hidden = false;
-  $('admin-link-note').textContent = `Keep it private: anyone who opens this link becomes the host. ${adminLink.length > 130 ? 'Use the copy button to share it with yourself on another browser.' : adminLink}`;
+}
+function openSettingsPopover() {
+  if (!state) return;
+  renderHostSettings(state);
+  $('settings-popover').hidden = false;
+  $('settings-btn').setAttribute('aria-expanded', 'true');
+  hideSharePopover();
+}
+function closeSettingsPopover() {
+  const pop = $('settings-popover');
+  if (!pop) return;
+  pop.hidden = true;
+  $('settings-btn')?.setAttribute('aria-expanded', 'false');
+}
+function announce(text) {
+  const node = $('sr-live');
+  if (!node) return;
+  node.textContent = '';
+  setTimeout(() => { node.textContent = text; }, 25);
 }
 
 async function promptRenameSelf() {
@@ -892,6 +911,7 @@ async function promptRenameRoom() {
 }
 function renderUsers(s) {
   $('users-title').textContent = `In the room (${s.users.length})`;
+  $('tab-members-count').textContent = String(s.users.length);
   $('users').replaceChildren(...s.users.map((u) => {
     const inner = [
       el('span', { className: 'avatar', 'aria-hidden': 'true', textContent: initial(u.name) }),
@@ -926,6 +946,27 @@ function clearQueueSearch() {
   if (state) renderQueue(state);
   try { $('queue-search').focus(); } catch { /* ignore */ }
 }
+function setPanelTab(tab, { focus = false } = {}) {
+  panelTab = tab === 'members' ? 'members' : 'queue';
+  const isQueue = panelTab === 'queue';
+  $('tab-queue').classList.toggle('on', isQueue);
+  $('tab-members').classList.toggle('on', !isQueue);
+  $('tab-queue').setAttribute('aria-selected', String(isQueue));
+  $('tab-members').setAttribute('aria-selected', String(!isQueue));
+  $('tab-queue').tabIndex = isQueue ? 0 : -1;
+  $('tab-members').tabIndex = isQueue ? -1 : 0;
+  $('panel-queue').hidden = !isQueue;
+  $('panel-members').hidden = isQueue;
+  if (focus) $(isQueue ? 'tab-queue' : 'tab-members').focus();
+}
+function onPanelTabKey(e) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  let next = panelTab === 'queue' ? 'members' : 'queue';
+  if (e.key === 'Home') next = 'queue';
+  else if (e.key === 'End') next = 'members';
+  setPanelTab(next, { focus: true });
+}
 function renderQueueTools(s) {
   const mine = ownedTracks(s);
   const showHost = isAdmin;
@@ -936,6 +977,70 @@ function renderQueueTools(s) {
   $('remove-mine-btn').hidden = mine.length === 0;
   $('remove-mine-btn').title = `Remove ${mine.length} of your ${mine.length === 1 ? 'song' : 'songs'} from the room`;
 }
+function clearDropMarkers() {
+  for (const row of document.querySelectorAll('#queue .qrow')) row.classList.remove('drop-before', 'drop-after');
+}
+function onReorderMove(e) {
+  const d = dragReorder;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.abs(e.clientY - d.startY) < 4) return;
+    d.active = true;
+    d.li.classList.add('dragging');
+  }
+  const queue = $('queue');
+  const qr = queue.getBoundingClientRect();
+  if (e.clientY < qr.top + 38) queue.scrollTop -= 12;
+  else if (e.clientY > qr.bottom - 38) queue.scrollTop += 12;
+  const rows = [...queue.querySelectorAll('.qrow')];
+  let target = null;
+  let before = true;
+  for (const row of rows) {
+    if (row === d.li) continue;
+    const r = row.getBoundingClientRect();
+    if (e.clientY < r.top + r.height / 2) { target = row; before = true; break; }
+    target = row;
+    before = false;
+  }
+  clearDropMarkers();
+  if (!target) { d.toIdx = d.fromIdx; return; }
+  const targetIdx = state.playlist.findIndex((x) => x.id === target.dataset.id);
+  if (targetIdx < 0) { d.toIdx = d.fromIdx; return; }
+  const slot = before ? targetIdx : targetIdx + 1;
+  const finalIdx = d.fromIdx < slot ? slot - 1 : slot;
+  const clamped = Math.max(0, Math.min(state.playlist.length - 1, finalIdx));
+  if (clamped === d.fromIdx) { d.toIdx = d.fromIdx; return; }
+  d.toIdx = clamped;
+  target.classList.add(before ? 'drop-before' : 'drop-after');
+}
+function onReorderEnd() {
+  const d = dragReorder;
+  if (!d) return;
+  dragReorder = null;
+  d.handle.removeEventListener('pointermove', onReorderMove);
+  d.handle.removeEventListener('pointerup', onReorderEnd);
+  d.handle.removeEventListener('pointercancel', onReorderEnd);
+  clearDropMarkers();
+  d.li.classList.remove('dragging');
+  if (!d.active || d.toIdx === d.fromIdx) return;
+  const track = state?.playlist.find((x) => x.id === d.id);
+  pendingHandleFocus = d.id;
+  announce(`${track?.title || 'Song'} moved to position ${d.toIdx + 1} of ${state.playlist.length}.`);
+  send({ type: 'move-track', id: d.id, toIndex: d.toIdx });
+}
+function startReorder(e, id, li, handle) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (!state || queueQuery.trim()) return;
+  const fromIdx = state.playlist.findIndex((x) => x.id === id);
+  if (fromIdx < 0 || state.playlist.length < 2) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dragReorder = { id, fromIdx, toIdx: fromIdx, li, handle, startY: e.clientY, active: false };
+  try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  handle.addEventListener('pointermove', onReorderMove);
+  handle.addEventListener('pointerup', onReorderEnd);
+  handle.addEventListener('pointercancel', onReorderEnd);
+}
 function renderQueue(s) {
   const curId = s.playback?.currentTrackId;
   $('queue-title').textContent = s.playback.mode === 'pcsound'
@@ -943,6 +1048,7 @@ function renderQueue(s) {
     : (s.playback.status === 'paused' ? 'Queue (paused)' : 'Queue');
   const q = queueQuery.trim().toLowerCase();
   const all = s.playlist;
+  $('tab-queue-count').textContent = all.length ? String(all.length) : '';
   const shown = q ? all.filter((t) => [t.title, t.artist, t.album, t.ownerName].some((v) => String(v || '').toLowerCase().includes(q))) : all;
   const totalDur = all.reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
   const durText = totalDur > 0
@@ -950,35 +1056,40 @@ function renderQueue(s) {
     : '';
   $('queue-count').textContent = q
     ? `${shown.length} of ${all.length} ${all.length === 1 ? 'song' : 'songs'}`
-    : `${all.length} ${all.length === 1 ? 'song' : 'songs'}${durText}`;
+    : `${all.length} ${all.length === 1 ? 'song' : 'songs'}${durText}${s.playback.status === 'paused' && all.length ? ' · Paused' : ''}`;
   $('queue-search-clear').hidden = !q;
 
   $('queue').replaceChildren(...shown.map((t) => {
     const isCurrent = t.id === curId;
-    const fullIdx = all.findIndex((x) => x.id === t.id);
     const li = el('li', {
       className: ['qrow', isCurrent ? 'current' : '', t.available ? '' : 'unavailable', t.mine ? 'you-own' : ''].filter(Boolean).join(' '),
-      'data-id': t.id,
     });
-    if (isAdmin && !q) {
-      li.draggable = true;
-      li.addEventListener('dragstart', (e) => {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', t.id);
-        li.classList.add('dragging');
+    li.dataset.id = t.id;
+    if (isAdmin) {
+      const canReorder = !q && all.length > 1;
+      const handle = el('span', {
+        className: `drag-handle ${canReorder ? '' : 'disabled'}`.trim(),
+        role: 'button',
+        tabIndex: canReorder ? 0 : -1,
+        'aria-label': `Reorder ${t.title}`,
+        title: canReorder ? 'Drag to reorder, or use arrow keys' : 'Clear search to reorder',
       });
-      li.addEventListener('dragend', () => li.classList.remove('dragging'));
-      li.addEventListener('dragover', (e) => { e.preventDefault(); li.classList.add('drag-over'); });
-      li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
-      li.addEventListener('drop', (e) => {
-        e.preventDefault();
-        li.classList.remove('drag-over');
-        const dragId = e.dataTransfer.getData('text/plain');
-        if (!dragId || dragId === t.id) return;
-        const from = state.playlist.findIndex((x) => x.id === dragId);
-        const to = state.playlist.findIndex((x) => x.id === t.id);
-        if (from >= 0 && to >= 0 && from !== to) send({ type: 'move-track', id: dragId, toIndex: to });
-      });
+      handle.dataset.reorderId = t.id;
+      handle.append(icon('grip'));
+      if (canReorder) {
+        handle.addEventListener('pointerdown', (e) => startReorder(e, t.id, li, handle));
+        handle.addEventListener('keydown', (e) => {
+          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          const idx = state.playlist.findIndex((x) => x.id === t.id);
+          const to = e.key === 'ArrowUp' ? idx - 1 : idx + 1;
+          if (to < 0 || to >= state.playlist.length) return;
+          pendingHandleFocus = t.id;
+          announce(`${t.title} moved to position ${to + 1} of ${state.playlist.length}.`);
+          send({ type: 'move-track', id: t.id, toIndex: to });
+        });
+      }
+      li.append(handle);
     }
     const cover = el('div', { className: 'qcover', 'aria-hidden': 'true' });
     if (t.cover) cover.append(el('img', { src: t.cover, alt: '' }));
@@ -1010,26 +1121,14 @@ function renderQueue(s) {
     if (t.duration) meta.append(el('span', { textContent: clock(t.duration) }));
     li.append(meta);
 
-    const actions = el('div', { className: 'row-actions' });
-    if (isAdmin) {
-      actions.append(
-        el('button', {
-          type: 'button', title: 'Move up', ariaLabel: `Move ${t.title} up`, disabled: fullIdx <= 0 || !!q,
-          onclick: () => send({ type: 'move-track', id: t.id, toIndex: fullIdx - 1 }),
-        }, icon('up')),
-        el('button', {
-          type: 'button', title: 'Move down', ariaLabel: `Move ${t.title} down`, disabled: fullIdx >= all.length - 1 || !!q,
-          onclick: () => send({ type: 'move-track', id: t.id, toIndex: fullIdx + 1 }),
-        }, icon('down')),
-      );
-    }
     if (t.canRemove) {
+      const actions = el('div', { className: 'row-actions' });
       actions.append(el('button', {
         type: 'button', title: `Remove ${t.title}`, ariaLabel: `Remove ${t.title}`,
         onclick: () => send({ type: 'remove-track', id: t.id }),
       }, icon('trash')));
+      li.append(actions);
     }
-    if (actions.childElementCount) li.append(actions);
     return li;
   }));
 
@@ -1055,6 +1154,12 @@ function renderQueue(s) {
     $('clear-playlist').disabled = all.length === 0;
   }
   renderQueueTools(s);
+  if (pendingHandleFocus) {
+    const id = pendingHandleFocus;
+    pendingHandleFocus = null;
+    const handle = [...$('queue').querySelectorAll('.drag-handle')].find((h) => h.dataset.reorderId === id);
+    if (handle) { try { handle.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  }
   if (inRoom && view === 'lobby') renderActiveRoom();
 }
 
@@ -1141,9 +1246,8 @@ function renderAddBox(s) {
 function renderHostSettings(s) {
   const canClaim = !isAdmin && !!s.you?.adminClaimable;
   const canSettings = isAdmin || canClaim;
-  $('settings-toggle').hidden = !canSettings;
-  $('settings-toggle').setAttribute('aria-expanded', String(canSettings && settingsOpen));
-  $('host-settings').hidden = !(canSettings && settingsOpen);
+  $('settings-btn').hidden = !canSettings;
+  if (!canSettings) closeSettingsPopover();
   $('mode').closest('label').hidden = !isAdmin;
   $('mode').disabled = !isAdmin;
   $('mode').value = s.room.mode;
@@ -1822,17 +1926,29 @@ function bindRoomEvents() {
     const open = pop.hidden;
     pop.hidden = !open;
     $('share-btn').setAttribute('aria-expanded', String(open));
-    if (open) { renderShare(); }
+    if (open) { closeSettingsPopover(); renderShare(); }
   };
+  $('settings-btn').onclick = (e) => {
+    e.stopPropagation();
+    const pop = $('settings-popover');
+    if (pop.hidden) openSettingsPopover(); else closeSettingsPopover();
+  };
+  $('settings-close').onclick = closeSettingsPopover;
   document.addEventListener('pointerdown', (e) => {
     if (!$('share-popover').hidden && !e.target.closest('#share-popover') && !e.target.closest('#share-btn')) hideSharePopover();
+    if (!$('settings-popover').hidden && !e.target.closest('#settings-popover') && !e.target.closest('#settings-btn')) closeSettingsPopover();
     if (!$('clear-menu').hidden && !e.target.closest('.menu-wrap')) closeClearMenu();
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     hideSharePopover();
+    closeSettingsPopover();
     closeClearMenu();
   });
+  $('tab-queue').onclick = () => setPanelTab('queue');
+  $('tab-members').onclick = () => setPanelTab('members');
+  $('tab-queue').addEventListener('keydown', onPanelTabKey);
+  $('tab-members').addEventListener('keydown', onPanelTabKey);
   $('play').onclick = () => {
     if (!state || !isAdmin) return;
     send({ type: state.playback.status === 'playing' ? 'pause' : 'play' });
@@ -1859,16 +1975,12 @@ function bindRoomEvents() {
     await handleInputFiles(files);
   };
   $('restore-btn').onclick = restoreWithPermission;
-  $('settings-toggle').onclick = () => {
-    settingsOpen = !settingsOpen;
-    if (state) renderHostSettings(state);
-  };
   $('mode').onchange = () => send({ type: 'set-mode', mode: $('mode').value });
   $('claim-admin').onclick = () => send({ type: 'claim-admin' });
   $('copy-admin-link').onclick = async () => {
     if (!adminLink) return;
     const ok = await copyText(adminLink);
-    toast(ok ? 'Host recovery link copied.' : adminLink);
+    toast(ok ? 'Host recovery link copied.' : 'Could not copy the recovery link.');
   };
   $('queue-search').addEventListener('input', () => {
     queueQuery = $('queue-search').value || '';
@@ -1984,7 +2096,9 @@ async function enterRoom(id) {
   isAdmin = false;
   adminLink = '';
   queueQuery = '';
-  settingsOpen = false;
+  panelTab = 'queue';
+  dragReorder = null;
+  pendingHandleFocus = null;
   myFiles = new Map();
   myHandles = new Map();
   savedHandleIds = new Set();
@@ -1996,9 +2110,12 @@ async function enterRoom(id) {
   $('subtitle').textContent = 'Connecting…';
   $('share-popover').hidden = true;
   $('share-btn').setAttribute('aria-expanded', 'false');
+  $('settings-popover').hidden = true;
+  $('settings-btn').setAttribute('aria-expanded', 'false');
   $('clear-menu').hidden = true;
   $('clear-menu-btn').setAttribute('aria-expanded', 'false');
   $('queue-search').value = '';
+  setPanelTab('queue');
   $('edit-room').hidden = true;
   paletteKey = '';
   paletteToken++;
