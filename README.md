@@ -23,7 +23,13 @@ The console shows addresses like `https://localhost:41235` and `https://192.168.
 
 **The first time a browser opens the `https://` address it shows a certificate warning.** That is expected — the server makes its own certificate, and browsers only allow audio sharing on secure pages. Choose **Advanced → Proceed** once per browser and device. (Using HTTPS keeps the LAN traffic private. There is no domain or account to set up.)
 
-If the firewall asks, allow Node.js on private networks. Only TCP port 41235 is used (HTTPS, WebSocket and audio — no UDP discovery or uploads).
+If the firewall asks, allow Node.js on private networks. If other devices still cannot connect, allow TCP port 41235 in Windows Firewall (run in an administrator terminal):
+
+```
+New-NetFirewallRule -DisplayName "Music Room (TCP 41235)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 41235 -Profile Private
+```
+
+Only TCP port 41235 is used (HTTPS, WebSocket and audio — no UDP discovery or uploads).
 
 ## How it works
 
@@ -41,6 +47,8 @@ If the firewall asks, allow Node.js on private networks. Only TCP port 41235 is 
 Any member can share their computer's sound; the host must approve it to switch the room from the playlist to PC sound. If someone is already streaming, asking to share sends a **handover request** to that person instead (only they need to accept; the host can still stop any stream at any time). Requests expire after 5 minutes without an answer and the requester is told. If the host is away, a streamer who ignores a request can be cut off by the host when they return.
 
 During PC sound the playlist is paused in place and resumes automatically when the stream ends (the streamer stops, the host stops it, or the streamer disconnects). Only audio is shared. Browsers require a screen or tab to be selected in their own picker to capture system sound — choose **Entire screen** and turn on **Share system audio** (Chrome/Edge on Windows), or share a tab with its audio. The video track is never read or sent.
+
+If you set the Volume slider to 0 on a tab that is sending a song or PC sound, the app keeps a near-ultrasonic pilot tone on that tab's local output so Chrome/Edge does not throttle the stream in the background. Muting the whole browser tab itself may still let the browser slow background playback, so use the in-app Volume slider for silence when the tab owns the current song.
 
 ### Browsers
 

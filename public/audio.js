@@ -27,7 +27,7 @@ const MRAudio = (() => {
   let goodBlocks = 0;
   const scheduled = new Set();
   const MAX_LEAD_S = 3; // never let a backlog grow beyond this; blocks beyond it are skipped, never overlapped
-  const rx = { packets: 0, decoded: 0, played: 0, underruns: 0, flushes: 0, dropped: 0, skipped: 0, overlaps: 0, decodeErrors: 0, configs: 0, maxLeadMs: 0 };
+  const rx = { packets: 0, decoded: 0, played: 0, underruns: 0, flushes: 0, dropped: 0, skipped: 0, overlaps: 0, decodeErrors: 0, configs: 0, maxLeadMs: 0, pcmMsgs: 0, encodeCalls: 0, chunksOut: 0, ctxTime: 0 };
   let lastConfig = null;
 
   let encoder = null;
@@ -44,6 +44,10 @@ const MRAudio = (() => {
   let ownerPlayingId = null;
   let pendingOwner = null;
   let progressTimer = null;
+  let localVolume = 1;
+  let pilotGain = null;
+  let pilotOsc = null;
+  const PILOT_GAIN = 0.0015; // far below hearing at 21 kHz, just enough for the browser to keep the tab awake
 
   let capture = null;
 
@@ -70,6 +74,18 @@ const MRAudio = (() => {
     analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
     analyser.connect(silentSink); // keeps the analyser in the pulled audio graph, at zero volume
+    // Browsers slow down audio for hidden tabs that are silent. When the local volume is 0 but
+    // this tab is sending a stream, a tiny near-ultrasonic tone keeps it marked as playing audio.
+    pilotGain = ctx.createGain();
+    pilotGain.gain.value = 0;
+    pilotGain.connect(ctx.destination);
+    try {
+      pilotOsc = ctx.createOscillator();
+      pilotOsc.type = 'sine';
+      pilotOsc.frequency.value = 21000;
+      pilotOsc.connect(pilotGain);
+      pilotOsc.start();
+    } catch { pilotOsc = null; }
     fileAudio = new Audio();
     fileAudio.preload = 'auto';
     fileSource = ctx.createMediaElementSource(fileAudio);
@@ -154,7 +170,16 @@ const MRAudio = (() => {
   function canEncode() { return typeof window.AudioEncoder === 'function' && workletOk && !!ctx; }
   function canCapture() { return typeof navigator.mediaDevices?.getDisplayMedia === 'function'; }
   function getAnalyser() { return analyser; }
-  function setVolume(value) { if (listenerGain) listenerGain.gain.value = Math.max(0, Math.min(1, value)); }
+  function updatePilot() {
+    if (!pilotGain) return;
+    const sending = !!encoder && encoder.state === 'configured';
+    pilotGain.gain.value = sending && localVolume <= 0.0001 ? PILOT_GAIN : 0;
+  }
+  function setVolume(value) {
+    localVolume = Math.max(0, Math.min(1, Number(value) || 0));
+    if (listenerGain) listenerGain.gain.value = localVolume;
+    updatePilot();
+  }
   function streamActive() { return !!lastConfig; }
 
   // ---------------- listening ----------------
@@ -281,6 +306,7 @@ const MRAudio = (() => {
   // ---------------- encoding ----------------
   function onPcm(event) {
     const data = event.data;
+    rx.pcmMsgs++; rx.ctxTime = ctx ? ctx.currentTime : 0;
     if (!data || !data.data) return;
     if (!encoder || encoder.state !== 'configured') return;
     try {
@@ -289,7 +315,7 @@ const MRAudio = (() => {
         format: 'f32-planar', sampleRate: RATE, numberOfFrames: FRAMES, numberOfChannels: 2,
         timestamp: Math.round((pcmFrames * 1e6) / RATE), data: samples,
       });
-      pcmFrames += FRAMES;
+      pcmFrames += FRAMES; rx.encodeCalls++; rx.ctxTime = ctx.currentTime;
       encoder.encode(audio);
       audio.close();
     } catch (err) {
@@ -298,6 +324,7 @@ const MRAudio = (() => {
   }
 
   function onEncoded(chunk, meta) {
+    rx.chunksOut++; rx.ctxTime = ctx ? ctx.currentTime : 0;
     const desc = meta?.decoderConfig?.description;
     if (desc) {
       const bytes = desc instanceof ArrayBuffer
@@ -331,6 +358,7 @@ const MRAudio = (() => {
     try { encoder.close(); } catch { /* already closed */ }
     encoder = null;
     encoderStarted = false;
+    updatePilot();
   }
 
   function startEncoding(source, trackId) {
@@ -352,6 +380,7 @@ const MRAudio = (() => {
         opus: { frameDuration: 20000, complexity: 5 },
       });
       tapNode?.port.postMessage({ on: true });
+      updatePilot();
     } catch (err) {
       console.warn('audio encoder start', err);
       encoder = null;
@@ -496,6 +525,7 @@ const MRAudio = (() => {
       ...rx, ...encodingInfo(), queued: scheduled.size, bufferMs,
       decoder: decoder?.state || 'none', ctxState: ctx?.state || 'none', unlocked,
       baseLatency: ctx?.baseLatency ?? null, canEncode: canEncode(), worklet: workletOk,
+      ctxTime: ctx?.currentTime ?? 0, perfNow: Math.round(performance.now()),
     };
   }
 
