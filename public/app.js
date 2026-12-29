@@ -659,8 +659,11 @@ function renderState(s) {
     $('live-label').textContent = 'PC sound live';
     const name = s.pcStream?.streamerName || 'someone';
     $('track').textContent = `Live from ${name}'s PC`;
-    $('artist').textContent = s.pcStream?.streamerSessionId === session ? 'Sharing your PC sound' : 'Sharing system sound';
-    $('owner').textContent = 'Only audio is shared';
+    const iAmStreaming = s.pcStream?.streamerSessionId === session;
+    $('artist').textContent = iAmStreaming ? 'Sharing your PC sound' : 'Sharing system sound';
+    $('owner').textContent = iAmStreaming
+      ? 'Only audio is shared · room playback is muted here to prevent echo'
+      : 'Only audio is shared';
     showArt(null);
   } else {
     $('live-label').hidden = true;
@@ -1061,6 +1064,7 @@ function choosePcSource(approved) {
     body: [
       "Only your PC's sound is sent to the room — the screen is never shared.",
       'Your browser will ask for a screen or tab because that is the only way it can capture PC sound. Choose Entire screen and turn on "Share system audio" (or choose a tab and turn on its audio). The video is never read, drawn or sent anywhere.',
+      "While you share, this tab mutes the room's playback so your stream doesn't echo back into your PC sound. Don't open the room in another tab or browser on this PC at the same time.",
       approved ? 'Pick a source within 2 minutes. Nothing changes until your sound starts.' : 'The room switches to your PC sound as soon as it starts.',
     ],
     actions: [{ label: 'Choose what to share', value: 'go', primary: true }, { label: 'Cancel', value: 'cancel' }],
@@ -1077,6 +1081,7 @@ function onRequestAccepted(msg) {
     body: [
       "Only your PC's sound is sent to the room — the screen is never shared.",
       'Your browser will ask for a screen or tab because that is the only way it can capture PC sound. Choose Entire screen and turn on "Share system audio" (or choose a tab and turn on its audio). The video is never read, drawn or sent anywhere.',
+      "While you share, this tab mutes the room's playback so your stream doesn't echo back into your PC sound. Don't open the room in another tab or browser on this PC at the same time.",
       kind === 'handover'
         ? 'The current stream keeps playing until your sound starts. Pick a source within 2 minutes.'
         : 'Pick a source within 2 minutes; the playlist resumes if you do not.',
@@ -1354,8 +1359,11 @@ async function enterRoom(id) {
   }
 
   bindRoomEvents();
-  const volume = Number(safeStoreGet('mr_volume'));
-  if (Number.isFinite(volume) && volume >= 0 && volume <= 100) $('volume').value = String(volume);
+  const savedVolume = safeStoreGet('mr_volume');
+  if (savedVolume !== null && savedVolume !== '') {
+    const volume = Number(savedVolume);
+    if (Number.isFinite(volume) && volume >= 0 && volume <= 100) $('volume').value = String(volume);
+  }
   MRAudio.setVolume(Number($('volume').value) / 100);
 
   await MRAudio.init({
@@ -1375,6 +1383,8 @@ async function enterRoom(id) {
     onCaptureEnded: () => { captureStartedAt = 0; toast('PC sound stopped.'); },
     onUnlocked: () => { updateSoundBanner(); },
   });
+  // Apply the slider again now that the audio graph exists (the saved value may be 0).
+  MRAudio.setVolume(Number($('volume').value) / 100);
   checkBrowserSupport();
   if (!$('browser-warning').hidden) toast($('browser-warning').textContent);
 

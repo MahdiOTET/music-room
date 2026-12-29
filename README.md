@@ -50,6 +50,8 @@ During PC sound the playlist is paused in place and resumes automatically when t
 
 If you set the Volume slider to 0 on a tab that is sending a song or PC sound, the app keeps a near-ultrasonic pilot tone on that tab's local output so Chrome/Edge does not throttle the stream in the background. Muting the whole browser tab itself may still let the browser slow background playback, so use the in-app Volume slider for silence when the tab owns the current song.
 
+While someone is sharing PC sound, that tab mutes the room's playback locally so its system-audio capture does not loop back into the stream and echo forever. You still hear your PC as usual, but don't open the room in another tab or browser on the same PC as the shared sound while sharing.
+
 ### Browsers
 
 | Browser | Listen | Add songs / share PC sound | Files survive a refresh |

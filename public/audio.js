@@ -45,6 +45,7 @@ const MRAudio = (() => {
   let pendingOwner = null;
   let progressTimer = null;
   let localVolume = 1;
+  let monitorMuted = false; // while sharing PC sound, the room playback is muted locally so it is not captured again
   let pilotGain = null;
   let pilotOsc = null;
   const PILOT_GAIN = 0.0015; // far below hearing at 21 kHz, just enough for the browser to keep the tab awake
@@ -69,7 +70,7 @@ const MRAudio = (() => {
     silentSink.gain.value = 0;
     silentSink.connect(ctx.destination);
     listenerGain = ctx.createGain();
-    listenerGain.gain.value = 1;
+    listenerGain.gain.value = monitorMuted ? 0 : localVolume;
     listenerGain.connect(ctx.destination);
     analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
@@ -170,14 +171,23 @@ const MRAudio = (() => {
   function canEncode() { return typeof window.AudioEncoder === 'function' && workletOk && !!ctx; }
   function canCapture() { return typeof navigator.mediaDevices?.getDisplayMedia === 'function'; }
   function getAnalyser() { return analyser; }
+  function applyMonitorGain() {
+    if (listenerGain) listenerGain.gain.value = monitorMuted ? 0 : localVolume;
+  }
   function updatePilot() {
     if (!pilotGain) return;
     const sending = !!encoder && encoder.state === 'configured';
-    pilotGain.gain.value = sending && localVolume <= 0.0001 ? PILOT_GAIN : 0;
+    const silent = localVolume <= 0.0001 || monitorMuted;
+    pilotGain.gain.value = sending && silent ? PILOT_GAIN : 0;
   }
   function setVolume(value) {
     localVolume = Math.max(0, Math.min(1, Number(value) || 0));
-    if (listenerGain) listenerGain.gain.value = localVolume;
+    applyMonitorGain();
+    updatePilot();
+  }
+  function setMonitorMuted(muted) {
+    monitorMuted = !!muted;
+    applyMonitorGain();
     updatePilot();
   }
   function streamActive() { return !!lastConfig; }
@@ -485,6 +495,8 @@ const MRAudio = (() => {
     node.connect(streamBus);
     capture = { stream, audio, node };
     audio.addEventListener('ended', onCaptureEnded);
+    // Do not play the room's stream back into the PC sound we are capturing, or it loops forever.
+    setMonitorMuted(true);
     if (!startEncoding('pcsound', null)) {
       stopCapture(false);
       throw Object.assign(new Error('Encoding is not available in this browser.'), { code: 'unsupported' });
@@ -504,6 +516,7 @@ const MRAudio = (() => {
     try { was.node.disconnect(); } catch { /* ignore */ }
     for (const track of was.stream.getTracks()) { try { track.stop(); } catch { /* ignore */ } }
     stopEncoding();
+    setMonitorMuted(false);
     if (sendStop) sendJson({ type: 'stop-pcsound' });
     return true;
   }
@@ -526,11 +539,14 @@ const MRAudio = (() => {
       decoder: decoder?.state || 'none', ctxState: ctx?.state || 'none', unlocked,
       baseLatency: ctx?.baseLatency ?? null, canEncode: canEncode(), worklet: workletOk,
       ctxTime: ctx?.currentTime ?? 0, perfNow: Math.round(performance.now()),
+      volume: localVolume, monitorMuted, pilotOn: !!pilotGain && pilotGain.gain.value > 0,
+      outGain: listenerGain ? listenerGain.gain.value : null,
     };
   }
 
   return {
-    init, unlock, isUnlocked, canDecode, canEncode, canCapture, getAnalyser, setVolume,
+    init, unlock, isUnlocked, canDecode, canEncode, canCapture, getAnalyser, setVolume, setMonitorMuted,
+    isMonitorMuted: () => monitorMuted,
     streamActive, handleAudioConfig, handleStreamStop, playPacket, resetPlayback,
     handleYouAreUp, handleSourceSeek, stopOwnerPlayback, startPendingOwner,
     startPcCapture, stopCapture, isCapturing, stopEverything, stats,
