@@ -1,39 +1,80 @@
 # Music Room
 
-Listen together on your local network. One computer hosts, the others join.
+Listen together on your local network from a browser. One person runs a small server; everyone else opens a link — no app to install. Music stays on the computer of the person who added it: only the encoded audio is sent to the room.
 
-## Install with one command
-Needs Node.js 22 or newer. Run it from this folder.
+## Start the server
+
+Needs Node.js 22 or newer and a computer that stays on while the room is in use.
 
 | System | Command |
 |---|---|
 | Windows | double-click `install-windows.bat` |
 | macOS | `bash install-macos.command` |
-| Linux (Ubuntu, Debian) | `bash install-linux.sh` |
+| Linux (desktop) | `bash install-linux.sh` |
 
-## Run it
-1. Install Node.js 22 or newer.
-2. In this folder: `npm install`, then `npm start`.
+Or manually, in this folder:
 
-## Build an installer
-Run `npm run dist` on the system you are building for. The result is in `dist/`.
-To build all three at once, push this folder to GitHub and run the "Build and release" workflow, or push a tag such as `v0.1.0`. It publishes a release with the apps attached.
+```
+npm install
+npm start
+```
 
-## Use it
-- **Host:** enter a room name and press Create room. Add songs (button or drag and drop), or choose PC sound.
-- **Listen:** open the app on the same network and press Join. If the room is not listed, type the address shown on the host's screen.
-- **Who can add songs:** only the host, listeners suggest, or everyone.
-- **Speaker sync:** raise or lower it until the host's speakers line up with the others (playlist only). The default already matches the listeners' audio buffer.
+The console shows addresses like `https://localhost:41235` and `https://192.168.1.20:41235`. The install scripts open the browser for you.
 
-## Per system
-- **Windows:** allow the app on *private networks* when the firewall asks. An unsigned app shows a SmartScreen warning.
-- **macOS:** PC sound needs macOS 14.2 or later and the "System Audio Recording" permission. An app that is not notarized must be allowed in System Settings > Privacy & Security.
-- **Linux:** PC sound needs `parec` (package `pulseaudio-utils`); it works with PulseAudio and PipeWire.
-- **Firewall:** the app uses UDP 41234 (finding rooms) and TCP 41235 (rooms, audio and uploads).
+**The first time a browser opens the `https://` address it shows a certificate warning.** That is expected — the server makes its own certificate, and browsers only allow audio sharing on secure pages. Choose **Advanced → Proceed** once per browser and device. (Using HTTPS keeps the LAN traffic private. There is no domain or account to set up.)
 
-## Good to know
-- Audio is encoded once on the host as Opus (128 kbps, stereo) and sent to every listener, so more listeners do not add encoders. Listeners buffer about 50 ms of audio; the buffer grows briefly after a stall and settles back down.
-- The sound bars draw at most 30 frames per second and stop while playback is paused, on the start screen, or while the window is minimised.
-- In PC sound mode the host hears the original immediately and listeners hear it a moment later.
-- There is no password and the traffic for joining and uploads is not encrypted. Use it on networks you trust.
-- Uploaded songs are deleted when the room closes.
+If the firewall asks, allow Node.js on private networks. Only TCP port 41235 is used (HTTPS, WebSocket and audio — no UDP discovery or uploads).
+
+## How it works
+
+- **Lobby:** the first page lists open rooms and lets you create one. Each room has its own link (`/r/<id>`) and QR code; scan the QR from a phone or copy the link.
+- **Host:** whoever creates a room is its host. The host chooses who can add songs (only the host / members suggest and host approves / everyone), controls play, pause, skip and the timeline, can remove any song, stops PC sound streams, and can hand over the host role with a private recovery link.
+- **Adding songs:** choose songs from your own device. Only their title, artist, duration and a small cover image are sent to the server. The audio file stays on your computer and is streamed when your song plays.
+- **Playing:** the host plays a song and the browser that owns it encodes it once as Opus (128 kbps stereo). The server relays the packets to everyone, including the owner, so every browser plays the same stream with a small (~50 ms) jitter buffer. Nothing is uploaded.
+- **Owner away:** if the owner disconnects, their songs turn gray and are skipped. If their song was playing, the room pauses briefly (so a quick refresh can resume it), then moves on. A song removed because it was skipped stays in the list until the owner restores it.
+- **30-minute cleanup:** an owner who stays away for 30 minutes loses the songs they added; everyone is told.
+- **Rooms clean themselves up:** one hour after the last person leaves, the room and its saved settings/playlist are deleted. Joining before then cancels the timer. Playlists, host status and settings survive a server restart; playback resumes paused and owners reconnect to make their songs available again.
+- **Host absence:** if the host is gone for 30 minutes, any member still in the room can press *Claim host*.
+
+### PC sound
+
+Any member can share their computer's sound; the host must approve it to switch the room from the playlist to PC sound. If someone is already streaming, asking to share sends a **handover request** to that person instead (only they need to accept; the host can still stop any stream at any time). Requests expire after 5 minutes without an answer and the requester is told. If the host is away, a streamer who ignores a request can be cut off by the host when they return.
+
+During PC sound the playlist is paused in place and resumes automatically when the stream ends (the streamer stops, the host stops it, or the streamer disconnects). Only audio is shared. Browsers require a screen or tab to be selected in their own picker to capture system sound — choose **Entire screen** and turn on **Share system audio** (Chrome/Edge on Windows), or share a tab with its audio. The video track is never read or sent.
+
+### Browsers
+
+| Browser | Listen | Add songs / share PC sound | Files survive a refresh |
+|---|---|---|---|
+| Chrome, Edge (desktop) | yes | yes | yes — pick files with *Add songs* and allow access again when asked |
+| Firefox (recent desktop) | yes | yes | no |
+| Safari 26+ (macOS 26+) | yes | yes | no |
+| Phones | best effort — recent Chrome on Android, Safari 26+ on iOS 26+ | same, PC sound not available | no |
+
+WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page. In Firefox and Safari the app warns you: local files cannot be restored after a refresh there. **Use Chrome or Edge if you want your songs to survive a refresh**; otherwise re-add the files. Locking a phone or leaving the browser usually stops its audio.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `41235` | HTTPS port (falls back to a free port if busy) |
+| `MUSIC_ROOM_DATA` | `./data` | Where room JSON and the self-signed certificate are kept |
+| `MUSIC_ROOM_OPEN` | unset | Set to `1` to open the local address in the browser after starting |
+
+## Data and privacy
+
+- Audio is never stored on the server and music files are never uploaded.
+- `data/rooms/<roomId>.json` holds each room's name, mode, playlist metadata, small covers and host code. A room's files are deleted when the room closes.
+- `data/cert.pem`, `data/key.pem` and `data/cert-info.json` are the server's self-signed certificate; it is remade automatically when the machine's network addresses change.
+- There are no user accounts. Identity is a browser token and the host recovery link. Use it on networks you trust.
+
+## Development
+
+```
+npm test              # server protocol tests (rooms, roles, playback, PC sound, cleanup, persistence)
+npm run build:vendor  # rebuild public/vendor/music-metadata.js if music-metadata changes
+```
+
+Folders: `server/` (HTTPS + WebSocket hub in `index.js`, rooms in `hub.js`, certificate in `tls.js`, storage in `store.js`), `public/` (web UI, audio engine and the PCM tap worklet), `test/`, `scripts/`.
+
+Version 0.2.0 replaces the old Electron app. The Electron release (v0.1.0) is not compatible with this server.

@@ -1,67 +1,24 @@
 {
   "name": "music-room",
-  "version": "0.1.0",
-  "description": "Listen together on your local network",
-  "main": "src/main.js",
-  "author": "Music Room",
+  "version": "0.2.0",
+  "description": "Listen together on your local network in the browser",
   "private": true,
-  "homepage": "http://localhost",
+  "homepage": "https://github.com/MahdiOTET/music-room",
   "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder",
-    "install:linux": "bash install-linux.sh"
+    "start": "node server/index.js",
+    "build:vendor": "node scripts/build-vendor.js",
+    "test": "node test/protocol.test.js"
   },
-  "build": {
-    "appId": "local.musicroom.app",
-    "publish": null,
-    "productName": "Music Room",
-    "files": [
-      "src/**",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        "nsis",
-        "portable"
-      ]
-    },
-    "mac": {
-      "target": [
-        "dmg"
-      ],
-      "category": "public.app-category.music",
-      "identity": "-",
-      "hardenedRuntime": false,
-      "extendInfo": {
-        "NSAudioCaptureUsageDescription": "Music Room streams your computer's sound to the people in your room.",
-        "NSLocalNetworkUsageDescription": "Music Room finds and hosts rooms on your local network."
-      }
-    },
-    "linux": {
-      "target": [
-        "AppImage",
-        "deb"
-      ],
-      "category": "Audio",
-      "maintainer": "Music Room <noreply@localhost>",
-      "icon": "build/icons",
-      "syncDesktopName": true,
-      "executableName": "music-room"
-    },
-    "deb": {
-      "depends": [
-        "pulseaudio-utils"
-      ]
-    },
-    "icon": "build/icon.png"
+  "engines": {
+    "node": ">=22"
   },
   "dependencies": {
-    "music-metadata": "^11.16.1",
+    "music-metadata": "^13.10.0",
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
-  },
-  "desktopName": "music-room.desktop"
+    "esbuild": "^0.28.2"
+  }
 }
