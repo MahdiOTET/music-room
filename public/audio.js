@@ -13,6 +13,9 @@ const MRAudio = (() => {
   let graphPromise = null;
   let graphReady = false;
   let workletOk = false;
+  let workletPromise = null;
+  let ctxError = null;
+  let ctxInterrupted = false;
   let unlocked = false;
   let streamBus = null;
   let silentSink = null;
@@ -62,108 +65,206 @@ const MRAudio = (() => {
   function sendJson(msg) { try { cb.sendJson?.(msg); } catch { /* socket closed */ } }
   function sendBinary(buf) { try { cb.sendBinary?.(buf); } catch { /* socket closed */ } }
 
-  function makeContext() {
+  // Some Android phones reject an AudioContext with a fixed sampleRate (for example while
+  // a Bluetooth headset is active). Fall back to the device default rate; the worklet
+  // resamples to 48 kHz for the Opus encoder when needed.
+  function createAudioContext() {
     const AC = window.AudioContext || window.webkitAudioContext;
-    ctx = new AC({ sampleRate: RATE, latencyHint: 'interactive' });
-    streamBus = ctx.createGain();
-    silentSink = ctx.createGain();
-    silentSink.gain.value = 0;
-    silentSink.connect(ctx.destination);
-    listenerGain = ctx.createGain();
-    listenerGain.gain.value = monitorMuted ? 0 : localVolume;
-    listenerGain.connect(ctx.destination);
-    analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.connect(silentSink); // keeps the analyser in the pulled audio graph, at zero volume
-    // Browsers slow down audio for hidden tabs that are silent. When the local volume is 0 but
-    // this tab is sending a stream, a tiny near-ultrasonic tone keeps it marked as playing audio.
-    pilotGain = ctx.createGain();
-    pilotGain.gain.value = 0;
-    pilotGain.connect(ctx.destination);
+    if (typeof AC !== 'function') throw new Error('Web Audio is not available');
     try {
-      pilotOsc = ctx.createOscillator();
-      pilotOsc.type = 'sine';
-      pilotOsc.frequency.value = 21000;
-      pilotOsc.connect(pilotGain);
-      pilotOsc.start();
-    } catch { pilotOsc = null; }
-    fileAudio = new Audio();
-    fileAudio.preload = 'auto';
-    fileSource = ctx.createMediaElementSource(fileAudio);
-    fileSource.connect(streamBus);
-    fileAudio.addEventListener('ended', () => {
-      if (!ownerPlayingId) return;
-      const id = ownerPlayingId;
-      ownerPlayingId = null;
-      stopEncoding();
-      sendJson({ type: 'track-ended', trackId: id });
-    });
-    fileAudio.addEventListener('error', () => {
-      if (!ownerPlayingId) return;
-      const id = ownerPlayingId;
-      ownerPlayingId = null;
-      stopEncoding();
-      sendJson({ type: 'track-failed', trackId: id, reason: 'the file could not be read' });
-    });
+      return new AC({ sampleRate: RATE, latencyHint: 'interactive' });
+    } catch (err) {
+      ctxError = err?.message || String(err);
+    }
+    try {
+      return new AC({ latencyHint: 'interactive' });
+    } catch (err) {
+      ctxError = err?.message || String(err);
+    }
+    return new AC();
   }
 
-  async function setupWorklet() {
-    if (!ctx?.audioWorklet) return;
-    try {
-      await ctx.audioWorklet.addModule('/pcm-tap.js');
-      tapNode = new AudioWorkletNode(ctx, 'pcm-tap', {
-        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-        channelCount: 2, channelCountMode: 'explicit',
-      });
-      streamBus.connect(tapNode);
-      tapNode.connect(silentSink);
-      tapNode.port.onmessage = onPcm;
-      workletOk = true;
-    } catch (err) {
-      workletOk = false;
-      console.warn('audio worklet unavailable', err);
+  function failContext(err) {
+    ctxError = err?.message || String(err);
+    console.warn('audio init', err);
+    if (ctx) {
+      try { ctx.close(); } catch { /* ignore */ }
+      ctx = null;
     }
+  }
+
+  function makeContext() {
+    if (ctx) return;
+    const c = createAudioContext();
+    try {
+      ctx = c;
+      ctxInterrupted = false;
+      c.addEventListener?.('statechange', onCtxStateChange);
+      streamBus = ctx.createGain();
+      silentSink = ctx.createGain();
+      silentSink.gain.value = 0;
+      silentSink.connect(ctx.destination);
+      listenerGain = ctx.createGain();
+      listenerGain.gain.value = monitorMuted ? 0 : localVolume;
+      listenerGain.connect(ctx.destination);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.connect(silentSink); // keeps the analyser in the pulled audio graph, at zero volume
+      // Browsers slow down audio for hidden tabs that are silent. When the local volume is 0 but
+      // this tab is sending a stream, a tiny near-ultrasonic tone keeps it marked as playing audio.
+      pilotGain = ctx.createGain();
+      pilotGain.gain.value = 0;
+      pilotGain.connect(ctx.destination);
+      try {
+        pilotOsc = ctx.createOscillator();
+        pilotOsc.type = 'sine';
+        pilotOsc.frequency.value = 21000;
+        pilotOsc.connect(pilotGain);
+        pilotOsc.start();
+      } catch { pilotOsc = null; }
+      fileAudio = new Audio();
+      fileAudio.preload = 'auto';
+      fileSource = ctx.createMediaElementSource(fileAudio);
+      fileSource.connect(streamBus);
+      fileAudio.addEventListener('ended', () => {
+        if (!ownerPlayingId) return;
+        const id = ownerPlayingId;
+        ownerPlayingId = null;
+        stopEncoding();
+        sendJson({ type: 'track-ended', trackId: id });
+      });
+      fileAudio.addEventListener('error', () => {
+        if (!ownerPlayingId) return;
+        const id = ownerPlayingId;
+        ownerPlayingId = null;
+        stopEncoding();
+        sendJson({ type: 'track-failed', trackId: id, reason: 'the file could not be read' });
+      });
+      ctxError = null;
+    } catch (err) {
+      try { c.close(); } catch { /* ignore */ }
+      ctx = null;
+      throw err;
+    }
+  }
+
+  function startProgressTimer() {
+    if (progressTimer) return;
+    progressTimer = setInterval(() => {
+      if (!ownerPlayingId || !fileAudio || fileAudio.paused) return;
+      sendJson({
+        type: 'progress', trackId: ownerPlayingId,
+        position: fileAudio.currentTime || 0, duration: fileAudio.duration || 0,
+      });
+    }, 1000);
+  }
+
+  function setupWorklet() {
+    if (workletOk) return Promise.resolve(true);
+    if (workletPromise) return workletPromise;
+    if (!ctx?.audioWorklet) return Promise.resolve(false);
+    workletPromise = (async () => {
+      try {
+        await ctx.audioWorklet.addModule('/pcm-tap.js');
+        tapNode = new AudioWorkletNode(ctx, 'pcm-tap', {
+          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+          channelCount: 2, channelCountMode: 'explicit',
+        });
+        streamBus.connect(tapNode);
+        tapNode.connect(silentSink);
+        tapNode.port.onmessage = onPcm;
+        workletOk = true;
+      } catch (err) {
+        workletOk = false;
+        console.warn('audio worklet unavailable', err);
+      } finally {
+        workletPromise = null;
+      }
+      cb.onAudioStateChange?.();
+      return workletOk;
+    })();
+    return workletPromise;
+  }
+
+  function onCtxStateChange() {
+    if (!ctx) return;
+    if (ctx.state === 'running') {
+      markRunning();
+    } else {
+      if (unlocked) ctxInterrupted = true;
+      cb.onAudioStateChange?.();
+    }
+  }
+
+  function markRunning() {
+    if (!ctx || ctx.state !== 'running') return;
+    const first = !unlocked;
+    const resumed = ctxInterrupted;
+    unlocked = true;
+    ctxInterrupted = false;
+    if (first) {
+      if (lastConfig) configureDecoder(lastConfig);
+      else if (cb.isStreamActive?.()) sendJson({ type: 'need-config' });
+      cb.onUnlocked?.();
+      if (pendingOwner) startPendingOwner();
+    } else if (resumed) {
+      // Audio was frozen while the phone was locked or the tab was in the background.
+      if (lastConfig) configureDecoder(lastConfig);
+      else if (cb.isStreamActive?.()) sendJson({ type: 'need-config' });
+      cb.onUnlocked?.();
+    }
+    cb.onAudioStateChange?.();
   }
 
   async function init(callbacks = cb) {
     cb = callbacks || {};
     if (graphPromise) return graphPromise;
     graphPromise = (async () => {
-      try {
-        makeContext();
-        await setupWorklet();
-      } catch (err) {
-        console.warn('audio init', err);
+      if (!ctx) {
+        try { makeContext(); } catch (err) { failContext(err); }
       }
-      graphReady = true;
-      if (!progressTimer) {
-        progressTimer = setInterval(() => {
-          if (!ownerPlayingId || !fileAudio || fileAudio.paused) return;
-          sendJson({
-            type: 'progress', trackId: ownerPlayingId,
-            position: fileAudio.currentTime || 0, duration: fileAudio.duration || 0,
-          });
-        }, 1000);
-      }
-      return { canDecode: canDecode(), canEncode: canEncode() };
+      if (ctx) await setupWorklet();
+      graphReady = !!ctx;
+      startProgressTimer();
+      return { canDecode: canDecode(), canEncode: canEncode(), ctxError };
     })();
-    return graphPromise;
+    try {
+      return await graphPromise;
+    } finally {
+      if (!ctx) graphPromise = null;
+    }
   }
 
-  async function unlock() {
-    if (!graphPromise) await init(cb);
-    if (!ctx) return false;
-    try { await ctx.resume(); } catch { /* browser refused */ }
-    if (ctx.state === 'running') {
-      const first = !unlocked;
-      unlocked = true;
-      if (lastConfig && (!decoder || decoder.state !== 'configured')) configureDecoder(lastConfig);
-      else if (first && !lastConfig && cb.isStreamActive?.()) sendJson({ type: 'need-config' });
-      if (first) cb.onUnlocked?.();
-      if (pendingOwner) await startPendingOwner();
-      return true;
+  // Call this synchronously from a tap/click handler: ctx.resume() must run inside the
+  // user gesture. It never waits for the worklet (that used to delay resume past the
+  // gesture on phones) and can be called repeatedly if the browser kept the context
+  // suspended; later calls are harmless.
+  function unlock() {
+    if (!ctx) {
+      try {
+        makeContext();
+        graphReady = true;
+        graphPromise = null;
+        startProgressTimer();
+        setupWorklet();
+      } catch (err) {
+        failContext(err);
+        return Promise.resolve(false);
+      }
     }
-    return false;
+    let resuming;
+    try { resuming = ctx.resume(); } catch { resuming = Promise.resolve(); }
+    const finish = () => {
+      if (ctx && ctx.state === 'running') { markRunning(); return true; }
+      return false;
+    };
+    const timeout = new Promise((resolve) => {
+      setTimeout(() => resolve(!!ctx && ctx.state === 'running'), 1200);
+    });
+    return Promise.race([
+      Promise.resolve(resuming).then(finish, finish),
+      timeout.then((running) => { if (running) { markRunning(); return true; } return false; }),
+    ]);
   }
 
   function isUnlocked() { return unlocked && ctx?.state === 'running'; }
@@ -371,6 +472,13 @@ const MRAudio = (() => {
     updatePilot();
   }
 
+  function makeEncoder() {
+    return new AudioEncoder({
+      output: onEncoded,
+      error: (err) => console.warn('audio encoder', err),
+    });
+  }
+
   function startEncoding(source, trackId) {
     if (!canEncode()) return false;
     stopEncoding();
@@ -381,18 +489,23 @@ const MRAudio = (() => {
     encoderStarted = false;
     pcmFrames = 0;
     try {
-      encoder = new AudioEncoder({
-        output: onEncoded,
-        error: (err) => console.warn('audio encoder', err),
-      });
-      encoder.configure({
-        codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: OPUS_BITRATE,
-        opus: { frameDuration: 20000, complexity: 5 },
-      });
+      encoder = makeEncoder();
+      try {
+        encoder.configure({
+          codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: OPUS_BITRATE,
+          opus: { frameDuration: 20000, complexity: 5 },
+        });
+      } catch (cfgErr) {
+        // Some browsers reject the Opus tuning options; the plain config is required by the spec.
+        try { encoder.close(); } catch { /* ignore */ }
+        encoder = makeEncoder();
+        encoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: OPUS_BITRATE });
+      }
       tapNode?.port.postMessage({ on: true });
       updatePilot();
     } catch (err) {
       console.warn('audio encoder start', err);
+      try { encoder?.close(); } catch { /* ignore */ }
       encoder = null;
       return false;
     }
@@ -435,12 +548,17 @@ const MRAudio = (() => {
       if (ownerObjectUrl) URL.revokeObjectURL(ownerObjectUrl);
       ownerObjectUrl = URL.createObjectURL(file);
       fileAudio.src = ownerObjectUrl;
-      await waitFor(fileAudio, 'loadedmetadata', 10000);
-      const maxPos = Math.max(0, (Number.isFinite(fileAudio.duration) ? fileAudio.duration : (Number(file.duration) || 0)) - 0.05);
-      if (position > 0) { try { fileAudio.currentTime = Math.min(position, maxPos); } catch { /* ignore */ } }
       ownerPlayingId = trackId;
       if (!startEncoding('file', trackId)) throw new Error('encoding is not available in this browser');
-      await fileAudio.play();
+      // Ask to play before awaiting metadata so the request stays inside the user's tap
+      // on phones (Android Chrome rejects a play() call that comes after an async wait).
+      const playPromise = fileAudio.play();
+      if (position > 0) {
+        if (fileAudio.readyState < 1) await waitFor(fileAudio, 'loadedmetadata', 10000);
+        const maxPos = Math.max(0, (Number.isFinite(fileAudio.duration) ? fileAudio.duration : (Number(file.duration) || 0)) - 0.05);
+        try { fileAudio.currentTime = Math.min(position, maxPos); } catch { /* ignore */ }
+      }
+      await playPromise;
     } catch (err) {
       stopEncoding();
       if (ownerPlayingId === trackId) ownerPlayingId = null;
@@ -537,6 +655,7 @@ const MRAudio = (() => {
     return {
       ...rx, ...encodingInfo(), queued: scheduled.size, bufferMs,
       decoder: decoder?.state || 'none', ctxState: ctx?.state || 'none', unlocked,
+      ctxRate: ctx?.sampleRate ?? null, ctxError: ctxError || null,
       baseLatency: ctx?.baseLatency ?? null, canEncode: canEncode(), worklet: workletOk,
       ctxTime: ctx?.currentTime ?? 0, perfNow: Math.round(performance.now()),
       volume: localVolume, monitorMuted, pilotOn: !!pilotGain && pilotGain.gain.value > 0,
@@ -545,7 +664,7 @@ const MRAudio = (() => {
   }
 
   return {
-    init, unlock, isUnlocked, canDecode, canEncode, canCapture, getAnalyser, setVolume, setMonitorMuted,
+    init, unlock, retryWorklet: setupWorklet, isUnlocked, canDecode, canEncode, canCapture, getAnalyser, setVolume, setMonitorMuted,
     isMonitorMuted: () => monitorMuted,
     streamActive, handleAudioConfig, handleStreamStop, playPacket, resetPlayback,
     handleYouAreUp, handleSourceSeek, stopOwnerPlayback, startPendingOwner,

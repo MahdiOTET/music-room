@@ -68,7 +68,18 @@ function getOrCreateSession() {
   return value;
 }
 const getName = () => (safeStoreGet(NAME_KEY) || '').trim() || 'Guest';
-const handleCapable = () => typeof window.showOpenFilePicker === 'function';
+const isPhoneLike = () => {
+  try {
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')) return true;
+    if (navigator.userAgentData?.mobile) return true;
+    return typeof matchMedia === 'function'
+      && matchMedia('(pointer: coarse)').matches && matchMedia('(max-width: 960px)').matches;
+  } catch { return false; }
+};
+// File handles (so songs survive a refresh) only work reliably in desktop Chromium.
+// Chrome on Android exposes showOpenFilePicker too, but its picker is unreliable for audio
+// files and its handle persistence is not dependable, so phones use a normal file input.
+const handleCapable = () => !isPhoneLike() && typeof window.showOpenFilePicker === 'function';
 const secure = () => window.isSecureContext === true;
 
 // ---------- modal ----------
@@ -173,9 +184,23 @@ async function copyText(text) {
   try {
     const ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.append(ta); ta.select();
+    ta.setAttribute('readonly', '');
+    document.body.append(ta); ta.focus(); ta.select();
+    ta.setSelectionRange(0, text.length);
     const ok = document.execCommand('copy'); ta.remove(); return ok;
   } catch { return false; }
+}
+function showCopyFallback(title, url) {
+  const input = el('input', { type: 'text', readOnly: true, value: url });
+  input.setAttribute('aria-label', 'Link to copy');
+  input.addEventListener('focus', () => { try { input.select(); } catch { /* ignore */ } });
+  showModal({
+    title: title || 'Copy link',
+    body: [el('p', { textContent: 'Long-press or select the link below to copy it:' }), input],
+    actions: [{ label: 'Done', value: 'ok', primary: true }],
+    dismissable: true,
+  });
+  setTimeout(() => { try { input.focus(); input.select(); } catch { /* ignore */ } }, 30);
 }
 
 // ---------- global state ----------
@@ -290,7 +315,7 @@ function renderServerShare() {
   box.hidden = false;
   $('server-urls').replaceChildren(...urls.map((url) => el('button', {
     textContent: url, title: `Copy ${url}`,
-    onclick: async () => { const ok = await copyText(url); toast(ok ? `Copied ${url}` : url); },
+    onclick: async () => { const ok = await copyText(url); if (ok) toast(`Copied ${url}`); else showCopyFallback('Copy server link', url); },
   })));
   const qr = $('server-qr');
   qr.src = `/api/qr.svg?text=${encodeURIComponent(urls[0])}`;
@@ -855,10 +880,33 @@ function renderShare() {
   if (view !== 'room' || !roomId) return;
   const bases = lanBases();
   const links = bases.map((base) => `${base}/r/${roomId}`);
-  $('share').replaceChildren(...links.map((url, index) => el('button', {
+  const shareButtons = [];
+  if (links.length && typeof navigator.share === 'function') {
+    shareButtons.push(el('button', {
+      className: 'share-native',
+      type: 'button',
+      textContent: 'Share…',
+      title: 'Share this room link',
+      onclick: async () => {
+        try {
+          await navigator.share({
+            title: state?.room?.name ? `${state.room.name} · Music Room` : 'Music Room',
+            url: links[0],
+          });
+        } catch (err) {
+          if (err?.name !== 'AbortError') toast('Could not open the share sheet.');
+        }
+      },
+    }));
+  }
+  $('share').replaceChildren(...shareButtons, ...links.map((url) => el('button', {
     textContent: links.length > 1 ? `Copy room link · ${new URL(url).host.split(':')[0]}` : 'Copy room link',
     title: `Copy ${url}`,
-    onclick: async () => { const ok = await copyText(url); toast(ok ? 'Room link copied.' : url); },
+    onclick: async () => {
+      const ok = await copyText(url);
+      if (ok) toast('Room link copied.');
+      else showCopyFallback('Copy room link', url);
+    },
   })));
   const qr = $('room-qr');
   if (links.length) {
@@ -990,8 +1038,15 @@ function onReorderMove(e) {
   }
   const queue = $('queue');
   const qr = queue.getBoundingClientRect();
-  if (e.clientY < qr.top + 38) queue.scrollTop -= 12;
-  else if (e.clientY > qr.bottom - 38) queue.scrollTop += 12;
+  const queueScrolls = queue.scrollHeight > queue.clientHeight + 1 && getComputedStyle(queue).overflowY !== 'visible';
+  if (queueScrolls) {
+    if (e.clientY < qr.top + 38) queue.scrollTop -= 12;
+    else if (e.clientY > qr.bottom - 38) queue.scrollTop += 12;
+  } else {
+    // Phones lay the queue out on the page itself, so drag near the screen edge scrolls the page.
+    if (e.clientY < 72) window.scrollBy(0, -14);
+    else if (e.clientY > window.innerHeight - 72) window.scrollBy(0, 14);
+  }
   const rows = [...queue.querySelectorAll('.qrow')];
   let target = null;
   let before = true;
@@ -1224,6 +1279,7 @@ function renderAddBox(s) {
   note.textContent = noteText;
   note.hidden = !noteText;
   $('refresh-note').hidden = !(!handleCapable() && canAdd);
+  $('refresh-note').textContent = 'This browser can\'t restore local files after a refresh. On a computer, Chrome or Edge can.';
 
   const owned = ownedTracks(s);
   const pending = owned.filter((t) => pendingRestoreIds.has(t.id) && !myFiles.has(t.id));
@@ -1237,7 +1293,7 @@ function renderAddBox(s) {
     lost.hidden = false;
     lost.textContent = handleCapable()
       ? `${missing.length} of your songs can't be played until you add the ${missing.length === 1 ? 'file' : 'files'} again.`
-      : `${missing.length} of your songs can't be played after the refresh. Firefox and Safari can't restore local files — use Chrome or Edge if you want your songs to survive a refresh, or add the files again.`;
+      : `${missing.length} of your songs can't be played after the refresh. This browser can't restore local files — on a computer use Chrome or Edge if you want your songs to survive a refresh, or add the files again.`;
   } else {
     lost.hidden = true;
   }
@@ -1303,6 +1359,7 @@ function renderState(s) {
   applyTrackPalette(pc ? null : current);
 
   $('transport').hidden = !(isAdmin && !pc);
+  document.querySelector('.controls')?.classList.toggle('no-transport', $('transport').hidden);
   const playBtn = $('play');
   const playLabel = playing ? 'Pause' : 'Play';
   if (playBtn.dataset.label !== playLabel) {
@@ -1336,9 +1393,10 @@ function renderState(s) {
   const myStreaming = pc && s.pcStream?.streamerSessionId === session;
   const canCapture = MRAudio.canCapture() && secure();
   $('pc-btn').hidden = myStreaming;
-  $('pc-btn').disabled = !canCapture;
+  $('pc-btn').disabled = false;
+  $('pc-btn').classList.toggle('unsupported', !canCapture);
   $('pc-btn-label').textContent = pc ? 'Ask to take over PC sound' : 'Share PC sound';
-  $('pc-btn').title = canCapture ? '' : 'This browser cannot capture PC sound (use Chrome or Edge on a computer over https).';
+  $('pc-btn').title = canCapture ? '' : 'PC sound sharing needs Chrome or Edge on a computer';
   $('stop-pc-btn').hidden = !myStreaming;
   $('cut-pc-btn').hidden = !(isAdmin && pc && !myStreaming);
   $('cut-pc-btn').textContent = pc && s.pcStream ? `Stop ${s.pcStream.streamerName}'s PC sound` : 'Stop PC sound';
@@ -1550,7 +1608,7 @@ async function addLocalFiles(entries) {
   }
   if (!handleCapable() && !warnedNoHandles) {
     warnedNoHandles = true;
-    toast('Heads up: Firefox and Safari can\'t restore your songs after a refresh. Use Chrome or Edge if you want them to survive a refresh.');
+    toast('Songs won\'t survive a refresh here. On a computer, use Chrome or Edge.');
   }
   const tracks = [];
   for (const entry of entries) {
@@ -1570,49 +1628,55 @@ async function addLocalFiles(entries) {
   for (let i = 0; i < tracks.length; i += 10) send({ type: 'add-tracks', tracks: tracks.slice(i, i + 10) });
 }
 
-async function pickFiles() {
+// Runs synchronously inside the tap so the file picker opens reliably on phones.
+function pickFiles() {
   if (!canAddNow()) { toast('Only the host can add songs.'); return; }
-  if (!MRAudio.canEncode() || !secure()) {
+  if (!secure() || typeof window.AudioEncoder !== 'function') {
     toast("This browser can't share songs. Use a recent Chrome, Edge, Firefox or Safari over https.");
     return;
   }
-  if (handleCapable()) {
-    let handles = null;
-    try {
-      handles = await window.showOpenFilePicker({
-        multiple: true,
-        types: [{
-          description: 'Music',
-          accept: {
-            'audio/mpeg': ['.mp3'], 'audio/mp4': ['.m4a', '.aac'], 'audio/flac': ['.flac'],
-            'audio/wav': ['.wav'], 'audio/ogg': ['.ogg', '.oga', '.opus'], 'audio/webm': ['.webm'],
-          },
-        }],
-      });
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
-      try { handles = await window.showOpenFilePicker({ multiple: true }); } catch (err2) {
-        if (err2?.name === 'AbortError') return;
-        $('file-input').click();
-        return;
-      }
-    }
-    const entries = [];
-    for (const handle of handles || []) {
-      try {
-        if (handle.kind !== 'file') continue;
-        const file = await handle.getFile();
-        entries.push({ file, handle });
-      } catch { /* skip unreadable pick */ }
-    }
-    await addLocalFiles(entries);
-    return;
-  }
+  if (!MRAudio.canEncode()) MRAudio.retryWorklet();
+  if (handleCapable()) { openDesktopPicker(); return; }
   $('file-input').click();
 }
 
+async function openDesktopPicker() {
+  let handles = null;
+  try {
+    handles = await window.showOpenFilePicker({
+      multiple: true,
+      types: [{
+        description: 'Music',
+        accept: {
+          'audio/mpeg': ['.mp3'], 'audio/mp4': ['.m4a', '.aac'], 'audio/flac': ['.flac'],
+          'audio/wav': ['.wav'], 'audio/ogg': ['.ogg', '.oga', '.opus'], 'audio/webm': ['.webm'],
+        },
+      }],
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    try { handles = await window.showOpenFilePicker({ multiple: true }); } catch (err2) {
+      if (err2?.name === 'AbortError') return;
+      $('file-input').click();
+      return;
+    }
+  }
+  const entries = [];
+  for (const handle of handles || []) {
+    try {
+      if (handle.kind !== 'file') continue;
+      const file = await handle.getFile();
+      entries.push({ file, handle });
+    } catch { /* skip unreadable pick */ }
+  }
+  await addLocalFiles(entries);
+}
+
 async function handleInputFiles(fileList) {
-  const entries = [...(fileList || [])].map((file) => ({ file, handle: null }));
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  if (!MRAudio.canEncode()) await MRAudio.retryWorklet();
+  const entries = files.map((file) => ({ file, handle: null }));
   await addLocalFiles(entries);
 }
 
@@ -1637,12 +1701,12 @@ async function handleDrop(event) {
 }
 
 // ---------- unlock sound & owner prompts ----------
-let unlocking = false;
+// Never lock this behind a single in-flight flag: on Android a resume() started by an
+// early gesture can stay pending, and the tap on "Click to turn on sound" must be able
+// to call resume() again itself. MRAudio.unlock() is idempotent.
 async function tryUnlock() {
-  if (unlocking) return MRAudio.isUnlocked();
-  unlocking = true;
   let ok = false;
-  try { ok = await MRAudio.unlock(); } finally { unlocking = false; }
+  try { ok = await MRAudio.unlock(); } catch { ok = false; }
   if (ok) {
     if (state && isStreamActive() && !MRAudio.streamActive()) send({ type: 'need-config' });
     if (ownerBlockedTrackId && !MRAudio.hasPendingOwner()) {
@@ -1658,7 +1722,7 @@ function updateSoundBanner() {
   $('sound-banner').hidden = MRAudio.isUnlocked();
 }
 function handleFirstGesture() {
-  if (view === 'room' && !MRAudio.isUnlocked() && !unlocking) tryUnlock();
+  if (view === 'room' && !MRAudio.isUnlocked()) tryUnlock();
 }
 function showOwnerBlocked(trackId) {
   ownerBlockedTrackId = trackId;
@@ -1751,7 +1815,14 @@ function onStreamCut(reason) {
 
 function onPcButton() {
   if (!MRAudio.canCapture() || !secure()) {
-    toast('This browser cannot capture PC sound. Use Chrome or Edge on a computer over the https:// address.');
+    showModal({
+      title: 'Share PC sound from a computer',
+      body: [
+        'Sharing PC sound needs Chrome or Edge on a computer over the https:// address. Phones and other browsers cannot capture system sound.',
+        "You can still listen here, add songs, and approve or stop someone else's PC sound.",
+      ],
+      actions: [{ label: 'OK', value: 'ok', primary: true }],
+    });
     return;
   }
   if (!state) return;
@@ -1980,7 +2051,8 @@ function bindRoomEvents() {
   $('copy-admin-link').onclick = async () => {
     if (!adminLink) return;
     const ok = await copyText(adminLink);
-    toast(ok ? 'Host recovery link copied.' : 'Could not copy the recovery link.');
+    if (ok) toast('Host recovery link copied.');
+    else showCopyFallback('Copy recovery link', adminLink);
   };
   $('queue-search').addEventListener('input', () => {
     queueQuery = $('queue-search').value || '';
@@ -1992,7 +2064,14 @@ function bindRoomEvents() {
     const menu = $('clear-menu');
     const open = menu.hidden;
     menu.hidden = !open;
+    menu.classList.remove('up');
     $('clear-menu-btn').setAttribute('aria-expanded', String(open));
+    if (open) {
+      // Open upward when the button sits near the bottom of the screen so the options stay visible.
+      const r = menu.getBoundingClientRect();
+      const btn = $('clear-menu-btn').getBoundingClientRect();
+      if (r.bottom > window.innerHeight - 8 && btn.top > r.height + 14) menu.classList.add('up');
+    }
   };
   $('clear-unavailable').onclick = async () => {
     closeClearMenu();
@@ -2071,7 +2150,7 @@ function leaveRoom() {
   if (unsaved.length) {
     body = handleCapable()
       ? [`Leaving ${roomName} stops ${unsaved.length === 1 ? 'your song' : `${unsaved.length} of your songs`} from being available.`, 'You can come back within 30 minutes and restore the files.']
-      : [`Leaving ${roomName} stops ${unsaved.length === 1 ? 'your song' : `${unsaved.length} of your songs`} from being available, and this browser can't restore local files afterwards.`, 'Use Chrome or Edge if you want your songs to survive leaving and coming back, or add the files again when you return.'];
+      : [`Leaving ${roomName} stops ${unsaved.length === 1 ? 'your song' : `${unsaved.length} of your songs`} from being available, and this browser can't restore local files afterwards.`, 'On a computer, Chrome or Edge can keep your songs across leaving and coming back; otherwise add the files again when you return.'];
   } else {
     body = [`You will leave ${roomName}. Your songs will stop being available while you are away; you can return within 30 minutes.`];
   }
@@ -2154,6 +2233,11 @@ async function enterRoom(id) {
     onOwnerBlocked: (trackId) => showOwnerBlocked(trackId),
     onCaptureEnded: () => { captureStartedAt = 0; toast('PC sound stopped.'); },
     onUnlocked: () => { updateSoundBanner(); },
+    onAudioStateChange: () => {
+      updateSoundBanner();
+      syncBars();
+      if (state && view === 'room') renderState(state);
+    },
   });
   // Apply the slider again now that the audio graph exists (the saved value may be 0).
   MRAudio.setVolume(Number($('volume').value) / 100);
@@ -2230,8 +2314,18 @@ async function boot() {
     document.body.classList.remove('dragging');
     await handleDrop(e);
   });
-  document.addEventListener('visibilitychange', syncBars);
+  document.addEventListener('visibilitychange', () => {
+    syncBars();
+    if (document.visibilityState === 'visible' && view === 'room') {
+      // Android suspends audio while the phone is locked or the tab is hidden; resume it.
+      tryUnlock();
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    if (view === 'room') tryUnlock();
+  });
   document.addEventListener('pointerdown', handleFirstGesture, true);
+  document.addEventListener('click', handleFirstGesture, true);
   document.addEventListener('keydown', handleFirstGesture, true);
 
   setInterval(tick, 250);

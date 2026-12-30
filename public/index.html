@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0817">
+  <meta name="color-scheme" content="dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss:; style-src 'self' 'unsafe-inline'">
   <title>Music Room</title>
   <link rel="icon" href="/icon.png">
@@ -75,7 +77,7 @@
         <p id="no-rooms" class="muted">No open rooms yet. Create one, or open the address another person shares.</p>
         <div class="join-other">
           <form id="manual" class="row">
-            <input id="address" placeholder="Or open another server, e.g. 192.168.1.20:41235" aria-label="Server address" autocomplete="off">
+            <input id="address" placeholder="e.g. 192.168.1.20:41235" aria-label="Server address" autocomplete="off">
             <button>Open</button>
           </form>
           <p id="other-room-note" class="muted small" hidden>Joining or creating another room leaves your current room. You'll be asked first.</p>
@@ -145,7 +147,7 @@
   <div class="columns stage-columns">
     <section class="now" id="now">
       <div class="stage-wrap" id="vinyl-stage" aria-hidden="true">
-        <div class="vinyl" id="vinyl"><span class="vinyl-sheen"></span></div>
+        <div class="vinyl" id="vinyl"><span class="vinyl-disc"><span class="vinyl-sheen"></span></span></div>
         <div class="cover-frame">
           <img id="art" alt="" hidden>
           <div id="art-fallback" aria-hidden="true"></div>
@@ -235,7 +237,7 @@
 
         <div id="add-box">
           <button id="add" class="dashed add-btn">Add songs</button>
-          <input id="file-input" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.webm" hidden>
+          <input id="file-input" class="file-input-hidden" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.webm" tabindex="-1" aria-hidden="true">
           <p id="add-note" class="muted small"></p>
           <p id="refresh-note" class="warning small" hidden>This browser can't restore local files after a refresh. Use Chrome or Edge if you want your songs to survive a page refresh.</p>
           <div id="restore-box" class="info-box" hidden>

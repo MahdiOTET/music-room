@@ -43,8 +43,8 @@ Music Room is a complete shared-listening experience for a LAN party, home, offi
 
 ### Members, sharing & mobile
 - **Queue / Members tabs** inside the right panel; Members lists everyone with Host / You / Sharing PC badges and lets you rename yourself from your row.
-- **Share popover** with copyable room links (every LAN address) and a room QR code; lobby shows server addresses and a server QR code.
-- **Phone layout** — single-column room and lobby, large touch targets, no horizontal overflow; desktop Chrome/Edge/Firefox are the primary experience.
+- **Share popover** with copyable room links (every LAN address) and a room QR code; on phones it also offers the native share sheet. The lobby shows server addresses and a server QR code.
+- **Phone-ready** — single-column room and lobby, compact header with Leave on the title row, sticky Queue/Members tabs, grip-handle drag reorder with page auto-scroll, safe-area insets, larger touch targets and no horizontal overflow from 320px up. Add songs opens the phone's file picker and plays on the host phone; audio unlocks from the "Click to turn on sound" button and resumes when you return to the tab. PC sound is a desktop feature and the phone UI explains that when tapped.
 
 ---
 
@@ -150,14 +150,15 @@ flowchart LR
 
 ## Browser support
 
-| Browser | Listen | Add songs / share PC sound | Files survive a refresh |
-|---|---|---|---|
-| Chrome, Edge (desktop) | yes | yes | yes — pick files with *Add songs* and allow access again when asked |
-| Firefox (recent desktop) | yes | yes | no |
-| Safari 26+ (macOS 26+) | yes | yes | no |
-| Phones | best effort — recent Chrome on Android, Safari 26+ on iOS 26+ | same, PC sound not available | no |
+| Browser | Listen | Add songs | Share PC sound | Files survive a refresh |
+|---|---|---|---|---|
+| Chrome, Edge (desktop) | yes | yes | yes — system or tab audio | yes — pick files with *Add songs* and allow access again when asked |
+| Firefox (recent desktop) | yes | yes | tab audio only | no |
+| Safari 26+ (macOS 26+) | yes | yes | no | no |
+| Chrome on Android | yes | yes | no — needs a computer | no |
+| Safari 26+ (iOS 26+), best effort | yes | yes | no | no |
 
-WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page. Firefox and Safari cannot restore local files after a refresh — the app warns you; **use Chrome or Edge if you want your songs to survive a refresh**. On phones the layout adapts to a single column, but locking the phone or leaving the browser usually stops its audio.
+WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page. Firefox and Safari cannot restore local files after a refresh — the app warns you; **use Chrome or Edge on a computer if you want your songs to survive a refresh**. On phones the layout adapts to a single column with larger touch targets; add songs opens the phone's file picker and the Share popover offers the native share sheet. Locking the phone or leaving the browser usually stops its audio, and system-sound sharing stays a computer feature — tapping *Share PC sound* on a phone explains why.
 
 ---
 
@@ -178,8 +179,8 @@ WebCodecs and PC-sound capture need an up-to-date browser on an `https://` page.
 
 ## Known limits
 
-- Desktop Chrome/Edge on Windows is the reference experience for **PC sound** (system audio capture); Firefox/Safari can usually share a tab's audio only.
-- Phones are best effort listeners; screen lock or backgrounding stops audio.
+- **PC sound** needs Chrome or Edge on a computer (system audio capture); mobile browsers cannot share system sound, and Firefox/Safari can usually share a tab's audio only.
+- Phones are best-effort listeners and can add songs from local files, but the browser cannot restore those files after a refresh; screen lock or backgrounding can stop audio.
 - The recovery link copied from Settings is a bearer key — keep it private. The raw URL is never displayed in the UI.
 - This is a LAN tool, not an internet service: do not port-forward the server to the public internet.
 
@@ -194,4 +195,4 @@ npm run build:vendor  # rebuild public/vendor/music-metadata.js when music-metad
 
 Folders: `server/` (HTTPS + WebSocket hub in `index.js`, rooms in `hub.js`, certificate in `tls.js`, storage in `store.js`), `public/` (web UI, audio engine and PCM tap worklet), `test/`, `scripts/`, `docs/screenshots/`.
 
-See the [releases page](https://github.com/MahdiOTET/music-room/releases) for downloadable zips (latest: **v0.4.0**).
+See the [releases page](https://github.com/MahdiOTET/music-room/releases) for downloadable zips (latest: **v0.4.1**).
